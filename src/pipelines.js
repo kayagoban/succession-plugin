@@ -1,0 +1,265 @@
+// pipelines.js — the plugin's signing pipelines: deploy (courier),
+// scrape, serial message, transact. The plugin's own orchestration; the
+// protocol core lives in succession-library-js.
+// (Relocated out of succession_library.js,.)
+
+import { ethers } from "ethers";
+import {
+  COURIER_PATH, underfundCheck, estimateGasLimit, ceilingCheck, CEILING_REFUSAL,
+} from "succession-library-js";
+import { makeProvider, fmtEth } from "./util.js";
+import { IFACE, REGISTRY_IFACE } from "./abi.js";
+import { readKingdom } from "./chain.js";
+
+export async function deployWalletPending(opts, cfg, log, DEVICE) {
+  const provider = makeProvider(cfg);
+  const registry = cfg.REGISTRY;
+  if (!registry) throw new Error("deployWalletPending: cfg.REGISTRY required");
+
+  // -- Stage 1: the courier names the account (it PAYS; cross-check path) --
+  const courier = await DEVICE.getAddress(COURIER_PATH);
+  log(`courier (${COURIER_PATH}): ${courier}`);
+
+  // -- Stage 2: draft the createWallet transaction ------------------------
+  const data = REGISTRY_IFACE.encodeFunctionData("createWallet", [
+    opts.firstSigner,
+    BigInt(opts.stipend ?? opts.stipendWei ?? 0n),
+    Number(opts.validityWindow ?? 0),
+    BigInt(opts.schedule?.width ?? opts.scheduleWidth ?? 0),
+    opts.schedule?.root ?? opts.scheduleRoot ?? ethers.ZeroHash,
+    Number(opts.maxHeightAhead ?? 0),
+  ]);
+  const value = opts.valueWei ?? opts.value ?? ethers.parseEther(String(opts.amountEth || "0"));
+  const fee = await provider.getFeeData();
+  const nonce = await provider.getTransactionCount(courier);
+  const gasLimit = await estimateGasLimit(provider, { from: courier, to: registry, value, data }, log);
+  const tx = ethers.Transaction.from({
+    type: 2, chainId: cfg.CHAIN_ID, nonce, to: registry, value, data,
+    gasLimit,
+    maxFeePerGas: fee.maxFeePerGas ?? ethers.parseUnits("30", "gwei"),
+    maxPriorityFeePerGas: fee.maxPriorityFeePerGas ?? ethers.parseUnits("0.1", "gwei"),
+  });
+  log(`draft: createWallet to ${registry}, value ${fmtEth(value)}, nonce ${nonce}, gas ${gasLimit}`);
+
+  // -- Stage 3: the device signs (courier path) ---------------------------
+  log("the device is asking — review and approve on the device screen");
+  const sig = await DEVICE.signTransaction(COURIER_PATH, tx.unsignedSerialized.replace(/^0x/, ""));
+  log("device signed ✓");
+
+  // -- Stage 4: stitch and broadcast ---------------------------------------
+  const signedTx = ethers.Transaction.from({
+    nonce, to: registry, value, data, type: 2, chainId: cfg.CHAIN_ID, gasLimit,
+    maxFeePerGas: fee.maxFeePerGas ?? ethers.parseUnits("30", "gwei"),
+    maxPriorityFeePerGas: fee.maxPriorityFeePerGas ?? ethers.parseUnits("0.1", "gwei"),
+    signature: { r: "0x" + sig.r, s: "0x" + sig.s, v: typeof sig.v === "number" ? sig.v : parseInt(sig.v, 10) },
+  });
+  log("broadcasting…");
+  const hash = await provider.send("eth_sendRawTransaction", [signedTx.serialized]);
+  log("SUBMITTED: " + hash);
+
+  // -- Stage 5: wait for the receipt --------------------------------------
+  const receipt = await waitForReceipt(provider, hash, { log });
+  if (Number(receipt.status) !== 1) throw new Error(`deployment tx reverted on chain: ${hash}`);
+  const wallet = await provider.call({ to: registry, data: REGISTRY_IFACE.encodeFunctionData("walletOf", [opts.firstSigner]) });
+  const walletAddr = ethers.getAddress("0x" + wallet.slice(26));
+  log(`wallet deployed: ${walletAddr} (block ${receipt.blockNumber})`);
+  return { hash, receipt, wallet: walletAddr };
+}
+
+/// Bounded receipt wait — mirror of the website/ceremony poll loop (60 ×
+/// 5 s) but with the caller's log so the UI can show the submit line.
+export async function waitForReceipt(provider, hash, { log = () => {}, tries = 60, intervalMs = 5000 } = {}) {
+  for (let i = 0; i < tries; i++) {
+    await new Promise((r) => setTimeout(r, intervalMs));
+    try {
+      const rec = await provider.getTransactionReceipt(hash);
+      if (rec) return rec;
+    } catch (e) {
+      log(`receipt poll error: ${(e?.message || e)}`); // transient node hiccup: next poll retries
+    }
+  }
+  throw new Error(`no receipt after ${(tries * intervalMs) / 1000} s for ${hash}`);
+}
+
+export async function scrapePending(to, cfg, log, DEVICE) {
+  const provider = makeProvider(cfg);
+  log("reading kingdom from chain…");
+  const { crown, hdPathIndex: index } = await readKingdom(provider, cfg.WALLET);
+  log(`crown: ${crown} (index ${index})`);
+
+  log("consulting device…");
+  const king = { path: `${cfg.FAMILY}${index}`, address: await DEVICE.getAddress(`${cfg.FAMILY}${index}`) };
+  if (king.address.toLowerCase() !== crown.toLowerCase())
+    throw new Error(`Crown mismatch: chain says ${crown}, device derives ${king.address}`);
+  log("crown verified on device ✓");
+
+  const data = IFACE.encodeFunctionData("scrape", [to]);
+  const fee = await provider.getFeeData();
+  const nonce = await provider.getTransactionCount(king.address);
+  const gasLimit = await estimateGasLimit(provider, { from: king.address, to: cfg.WALLET, value: 0n, data }, log);
+  const tx = ethers.Transaction.from({
+    type: 2, chainId: cfg.CHAIN_ID, nonce, to: cfg.WALLET, value: 0n, data,
+    gasLimit,
+    maxFeePerGas: fee.maxFeePerGas ?? ethers.parseUnits("30", "gwei"),
+    maxPriorityFeePerGas: fee.maxPriorityFeePerGas ?? ethers.parseUnits("0.1", "gwei"),
+  });
+
+  log("THE LEDGER IS NOW ASKING — review and approve on the device screen");
+  const rawHexNoPrefix = tx.unsignedSerialized.replace(/^0x/, "");
+  const sig = await DEVICE.signTransaction(`${cfg.FAMILY}${index}`, rawHexNoPrefix);
+  log("device signed ✓");
+
+  const signedTx = ethers.Transaction.from({
+    nonce, to: cfg.WALLET, value: 0n, data, type: 2, chainId: cfg.CHAIN_ID,
+    gasLimit,
+    maxFeePerGas: fee.maxFeePerGas ?? ethers.parseUnits("30", "gwei"),
+    maxPriorityFeePerGas: fee.maxPriorityFeePerGas ?? ethers.parseUnits("0.1", "gwei"),
+    signature: { r: "0x" + sig.r, s: "0x" + sig.s, v: typeof sig.v === "number" ? sig.v : parseInt(sig.v, 10) },
+  });
+  log("broadcasting…");
+  const hash = await provider.send("eth_sendRawTransaction", [signedTx.serialized]);
+  log("SUBMITTED: " + hash);
+  return hash;
+}
+
+export async function signMessagePending(pc, cfg, log, DEVICE) {
+  const provider = makeProvider(cfg);
+  // THE CEILING GUARD first: the plugin's policy check runs before the
+  // user's attention or the device's screen is ever spent. Height-bearing
+  // requests only (see the docblock: heightless personal_sign is silent
+  // under this guard). Refusal carries the policy wording + the numbers.
+  if (pc.height != null) {
+    const verdict = await ceilingCheck(provider, cfg.WALLET, pc.height);
+    if (!verdict.ok) {
+      const err = new Error(CEILING_REFUSAL +
+        ` [requested height ${verdict.height}, current block ${verdict.current}, ` +
+        `maxHeightAhead ${verdict.maxAhead}]`);
+      err.ceiling = verdict;
+      throw err;
+    }
+    log(`ceiling ok: height ${verdict.height} <= ${verdict.current} + ${verdict.maxAhead}`);
+  }
+  log("reading kingdom from chain…");
+  const { crown, hdPathIndex: index } = await readKingdom(provider, cfg.WALLET);
+  log(`crown: ${crown} (index ${index})`);
+
+  log("consulting device…");
+  const kingAddr = await DEVICE.getAddress(`${cfg.FAMILY}${index}`);
+  if (kingAddr.toLowerCase() !== crown.toLowerCase())
+    throw new Error(`Crown mismatch: chain says ${crown}, device derives ${kingAddr}`);
+  log("crown verified on device ✓");
+
+  log("THE LEDGER IS NOW ASKING — review the message and approve on the device screen");
+  const sig = await DEVICE.signPersonalMessage(`${cfg.FAMILY}${index}`, pc.messageHex);
+  log("device signed ✓");
+
+  // EIP-191 personal-message signature: 65 bytes r(32) s(32) v(1). The
+  // Ledger's v convention varies by firmware (recovery id 0/1 vs wire
+  // 27/28 - its own docstring example subtracts 27): normalize whichever
+  // arrives into wire form.
+  let v = typeof sig.v === "number" ? sig.v : parseInt(sig.v, 10);
+  if (v < 27) v += 27;
+  return "0x" + sig.r + sig.s + v.toString(16).padStart(2, "0");
+}
+
+// Full signing pipeline: chain read -> device derive -> crown verify ->
+// heir derive -> encode -> fee/nonce -> device sign -> broadcast.
+// pc: {to, value, origin, data} the pending confirmation
+// cfg: {RPC, CHAIN_ID, WALLET, FAMILY}, DEVICE adapter injected by host.
+// Each stage below is a named subroutine; signPending is the read-through
+// of their sequence. Behavior is unchanged from the pre-extract monolith.
+
+export async function signPending(pc, cfg, log, finish, DEVICE) {
+  const provider = makeProvider(cfg);
+
+  // Stage 1 — who rules? Chain read + device cross-check (the current signer
+  // must derive from THIS device, or something is deeply wrong).
+  const { crown, hdPathIndex: index } = await readAndVerifyKingdom(provider, cfg, log, DEVICE);
+  const kingAddr = crown;
+
+  // Stage 2 — who succeeds? The heir is device-derived, never stored (derive, never store).
+  const heirAddr = await deriveHeir(DEVICE, cfg, index, log);
+
+  // Stage 3 — what do we sign? transact calldata + fee/nonce + gas estimate.
+  const draft = await draftCrownTx(provider, cfg, pc, kingAddr, heirAddr, log);
+
+  // Stage 4 — the human moment. The device signs the unsigned envelope;
+  // the screen is the review surface.
+  const sig = await deviceSign(DEVICE, cfg, index, draft.tx, log);
+
+  // Stage 5 — stitch the signature into the envelope and broadcast.
+  return await broadcastSignedTx(provider, draft, sig, log);
+}
+
+// --- signPending stages -----------------------------------------------------
+
+// Stage 1: read the wallet's from the chain, derive the current signer key on the
+// device, and refuse to continue on any mismatch (defense in depth: the
+// chain says who rules; the device proves we HOLD who rules).
+// Stage subroutines are EXPORTED: the hoard serves integrators and nets
+// alike, and the smoke net pins stages 3/5 device-free (stages 1/2/4 are
+// silicon-gated: chain cross-check, device derive, the human screen).
+export async function readAndVerifyKingdom(provider, cfg, log, DEVICE) {
+  log("reading kingdom from chain…");
+  const { crown, hdPathIndex: index } = await readKingdom(provider, cfg.WALLET);
+  log(`crown: ${crown} (index ${index})`);
+
+  log("consulting device…");
+  const kingAddr = await DEVICE.getAddress(`${cfg.FAMILY}${index}`);
+  if (kingAddr.toLowerCase() !== crown.toLowerCase())
+    throw new Error(`Crown mismatch: chain says ${crown}, device derives ${kingAddr}`);
+  log("crown verified on device ✓");
+  return { crown, hdPathIndex: index };
+}
+
+// Stage 2: derive the heir (successor signer) from the device — index+1
+// on the current signer lane.: derived at runtime, never stored.
+export async function deriveHeir(DEVICE, cfg, index, log) {
+  const heirAddr = await DEVICE.getAddress(`${cfg.FAMILY}${index + 1}`);
+  log(`heir: ${heirAddr}`);
+  return heirAddr;
+}
+
+// Stage 3: assemble the unsigned transaction — transact(to, value, data,
+// heir) calldata, current fee data with gwei fallbacks, the signer's nonce,
+// and the ESTIMATED gas limit (never hand-rolled; see estimateGasLimit).
+export async function draftCrownTx(provider, cfg, pc, kingAddr, heirAddr, log) {
+  const data = IFACE.encodeFunctionData("transact",
+    [pc.to, BigInt(pc.value || "0"), pc.data || "0x", heirAddr]);
+  const fee = await provider.getFeeData();
+  const nonce = await provider.getTransactionCount(kingAddr);
+  const gasLimit = await estimateGasLimit(provider, { from: kingAddr, to: cfg.WALLET, value: 0n, data }, log);
+  const tx = ethers.Transaction.from({
+    type: 2, chainId: cfg.CHAIN_ID, nonce, to: cfg.WALLET, value: 0n, data,
+    gasLimit,
+    maxFeePerGas: fee.maxFeePerGas ?? ethers.parseUnits("30", "gwei"),
+    maxPriorityFeePerGas: fee.maxPriorityFeePerGas ?? ethers.parseUnits("0.1", "gwei"),
+  });
+  return { tx, nonce, fee, gasLimit, data, to: cfg.WALLET, chainId: cfg.CHAIN_ID };
+}
+
+// Stage 4: hand the unsigned envelope to the device and get the signature.
+// The raw hex must be prefix-stripped for the hardware signer.
+export async function deviceSign(DEVICE, cfg, index, tx, log) {
+  log("THE LEDGER IS NOW ASKING — review and approve on the device screen");
+  const rawHexNoPrefix = tx.unsignedSerialized.replace(/^0x/, "");
+  const sig = await DEVICE.signTransaction(`${cfg.FAMILY}${index}`, rawHexNoPrefix);
+  log("device signed ✓");
+  return sig;
+}
+
+// Stage 5: rehydrate the envelope WITH the device's signature and push it.
+// Note the v normalization: some adapters return v as a string.
+export async function broadcastSignedTx(provider, draft, sig, log) {
+  const signedTx = ethers.Transaction.from({
+    nonce: draft.nonce, to: draft.to, value: 0n, data: draft.data,
+    type: 2, chainId: draft.chainId, gasLimit: draft.gasLimit,
+    maxFeePerGas: draft.fee.maxFeePerGas ?? ethers.parseUnits("30", "gwei"),
+    maxPriorityFeePerGas: draft.fee.maxPriorityFeePerGas ?? ethers.parseUnits("0.1", "gwei"),
+    signature: { r: "0x" + sig.r, s: "0x" + sig.s, v: typeof sig.v === "number" ? sig.v : parseInt(sig.v, 10) },
+  });
+  log("broadcasting…");
+  const hash = await provider.send("eth_sendRawTransaction", [signedTx.serialized]);
+  log("SUBMITTED: " + hash);
+  return hash;
+}

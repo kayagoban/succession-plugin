@@ -1,0 +1,85 @@
+// Test-only re-pointings for the node:test bundle. NOT build inputs — the
+// production build (build.mjs) never touches these files. Each stub mirrors
+// the import shape its real counterpart exposes (the esbuild alias swap is
+// one-for-one, so the bundled module graph keeps one instance per file —
+// the property the hand-rolled loader could not guarantee, probe-proven
+// : two instances read two switches).
+export const signPending = async () => "0x0";
+export const signMessagePending = async () => "0x0";
+export const serialSignPersonal = async () => ({ blob: {}, encoded: "0x" });
+export const underfundCheck = async () => ({ underfunded: false });
+export const deployWalletPending = async (opts) => ({ hash: "0x" + "ab".repeat(32), receipt: { status: 1, blockNumber: 123 }, wallet: "0x" + "cd".repeat(20) });
+export const COURIER_PATH = "44'/60'/0'/0/0";
+// MESSAGE_LANE_ROOT: the balance page's message-signer rows derive
+// from this lane; the stub mirrors the real library's surface so the test
+// bundle compiles against the same import set.
+export const MESSAGE_LANE_ROOT = "m/44'/60'/23571113'/0/";
+// mineSchedule: stub returns a fixed artifact shape (screens tests pin the
+// genesisPending screen's seam, not the chain folding — that lives in the
+// hoard and is pinned by smoke_serial/smoke_ledger).
+export const mineSchedule = async (_provider, _oracle, _mnemonic, opts = {}) => {
+  // Emit the progress phases the real mineSchedule emits, so the screens
+  // net can pin bar/percent behaviour from the stub.
+  opts.onProgress?.({ phase: "derive", done: 6, total: 12, ms: 0 });
+  opts.onProgress?.({ phase: "fold", done: 6, total: 12, ms: 1 });
+  opts.onProgress?.({ phase: "fold", done: 12, total: 12, ms: 2 });
+  return {
+    version: 1, lane: "m/44'/60'/23571113'/0/", root: "0x" + "11".repeat(32),
+    width: 12, peaks: [], addresses: Array(12).fill("0x00"), paths: [],
+    durationMs: 1, ...(opts.stubOverride || {}),
+  };
+};
+// The stub's constants mirror the release configuration (RELEASE_CONFIG in
+// the real library) byte-for-byte — declared here literally so the stub
+// stays dependency-free. If the release config changes, this changes WITH
+// it in the same commit (the suites pin both sides).
+export const RELEASE_CONFIG = Object.freeze({
+  chain: "sepolia",
+  BLOCK_SECONDS: 12,
+  VALIDITY_WINDOW_BLOCKS: 4,
+  MAX_HEIGHT_AHEAD_BLOCKS: 50400,
+  STIPEND_WEI: 30000000000000000n, // 0.03 ETH
+});
+export const STIPEND_WEI = RELEASE_CONFIG.STIPEND_WEI;
+export const VALIDITY_WINDOW_BLOCKS = RELEASE_CONFIG.VALIDITY_WINDOW_BLOCKS;
+export const MAX_HEIGHT_AHEAD_BLOCKS = RELEASE_CONFIG.MAX_HEIGHT_AHEAD_BLOCKS;
+export const deriveScheduleAddressesChunked = async () => [];
+// THE XPUB SEAM (added when screens switched to the one-caller mine): the
+// real mineFromXpub folds from a device-exported stem; the stub mirrors its
+// shape and artifact, and xpubForLane's forge. stubOverride passthrough
+// matches mineSchedule so the screens net can pin xpri%-shaped seams too.
+export const mineFromXpub = async (_provider, _oracle, _xpub, opts = {}) => {
+  opts.onProgress?.({ phase: "provengate", done: 3, total: 12, ms: 0 });
+  opts.onProgress?.({ phase: "derive", done: 6, total: 12, ms: 0 });
+  opts.onProgress?.({ phase: "fold", done: 12, total: 12, ms: 2 });
+  return {
+    version: 1, lane: "m/44'/60'/23571113'/0/", root: "0x" + "11".repeat(32),
+    width: 12, peaks: [], addresses: Array(12).fill("0x00"), paths: [],
+    durationMs: 1, ...(opts.stubOverride || {}),
+  };
+};
+export const xpubForLane = (_mnemonic, _laneRoot) => "xpub" + "1".repeat(20);
+// THE COURIER SEAM (funding gate): a deterministic pseudo-address so
+// the screens net can pin "courier displayed" without real HD derivation.
+export const courierAddress = (_mnemonic, _path) => "0x" + "c0".repeat(20);
+
+// THE HEAL'S IMPORTS (first-rig lesson): popup.js's sign path now
+// upgrades bare-triple artifacts to lean; the teststub mirrors the exports
+// the real library provides. The stub makeLeanArtifact stamps kind only —
+// geometry assertions live in the real lib's own nets.
+export const makeLeanArtifact = ({ lane, stemXpub, width, peaks, root }) => ({
+  version: 1, kind: "lean", lane: lane ?? "m/test", stemXpub, width: Number(width),
+  peaks: (peaks ?? []).map(String), root: String(root), birthHeight: null,
+});
+
+// THE FOLD SEAM: the plugin consumes the library's fold
+// coordinator/fold-range through the barrel; the stub mirrors those names so
+// the screens net compiles (the tests that need real folding run against the
+// library, not this bundle).
+export const foldCoordinator = async () => ({ summary: null });
+export const foldRange = async () => ({ summitHash: "0x" + "00".repeat(32), width: 0 });
+export const parallelProof = async () => ({ siblings: [], peaks: [] });
+export const nodeWorkerSpawner = () => async () => ({ postMessage() {}, terminate() {} });
+export const stitchSiblings = (x) => x;
+export const verifyStitched = () => true;
+export const clampFineSplit = (x) => x;

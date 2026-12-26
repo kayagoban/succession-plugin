@@ -1,0 +1,20 @@
+// abi.js — the contract ABIs the plugin talks through (SerialSigner and the
+// SuccessionRegistry). They belong to the contracts repo; this is the
+// plugin's copy. (Relocated out of succession_library.js,.)
+
+import { ethers } from "ethers";
+
+export const IFACE = new ethers.Interface([
+  "function transact(address to, uint256 value, bytes data, address nextSigner) payable",
+  "function signer() view returns (address)",
+  "function hdPathIndex() view returns (uint64)",
+  "function scrape(address to)",
+]);
+
+// The SuccessionRegistry (SuccessionRegistry.sol:34) — createWallet is the
+// deployment call: the courier (standard-path account) pays and signs, the current signer
+// signer-0 is the registered owner, the mined schedule rides alongside.
+export const REGISTRY_IFACE = new ethers.Interface([
+  "function createWallet(address firstSigner, uint256 stipend, uint64 validityWindow, uint256 scheduleWidth, bytes32 scheduleRoot, uint64 maxHeightAhead) payable returns (address)",
+  "function walletOf(address) view returns (address)",
+]);

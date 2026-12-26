@@ -1,0 +1,54 @@
+{
+  "manifest_version": 3,
+  "name": "Succession Wallet (example)",
+  "version": "0.3.237",
+  "description": "Example EIP-1193 wallet for SuccessionWallet: the wallet contract is the account; every send is a succession.",
+  "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {},
+  "permissions": [
+    "storage",
+    "tabs",
+    "offscreen",
+    "usb",
+    "alarms",
+    "system.display"
+  ],
+  "host_permissions": [
+    "http://192.168.1.151:8546/",
+    "http://127.0.0.1:8545/"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "inpage.js"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect your Ledger — Succession Wallet</title>
+<style>
+  :root {
+    --bg: #14121a;
+    --surface: #1e1b28;
+    --ink: #f2f0fa;
+    --muted: #9a94ad;
+    --accent: #6d4aff;
+    --accent-hover: #7d5dff;
+    --ok: #3ecf8e;
+    --err: #ff6b6b;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font: 15px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: radial-gradient(ellipse at 50% -20%, #2a2340 0%, var(--bg) 60%);
+    color: var(--ink);
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 32px;
+  }
+  .card {
+    background: var(--surface);
+    border: 1px solid #2e2940;
+    border-radius: 20px;
+    padding: 40px 36px;
+    max-width: 420px;
+    width: 100%;
+    text-align: center;
+    box-shadow: 0 20px 60px rgba(0,0,0,.45);
+  }
+  .glyph {
+    width: 72px; height: 72px;
+    margin: 0 auto 20px;
+    border-radius: 18px;
+    background: linear-gradient(135deg, var(--accent), #4a2fd9);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 34px;
+  }
+  h1 { font-size: 22px; font-weight: 650; letter-spacing: -.01em; margin-bottom: 8px; }
+  .sub { color: var(--muted); font-size: 14px; margin-bottom: 28px; }
+  ol {
+    text-align: left;
+    color: var(--muted);
+    font-size: 13.5px;
+    margin: 0 0 28px 20px;
+  }
+  ol li { margin-bottom: 6px; }
+  #connect {
+    width: 100%;
+    padding: 16px 20px;
+    border: 0;
+    border-radius: 14px;
+    background: var(--accent);
+    color: #fff;
+    font: 600 16px system-ui, sans-serif;
+    cursor: pointer;
+    transition: background .15s ease, transform .1s ease;
+    box-shadow: 0 8px 24px rgba(109,74,255,.35);
+  }
+  #connect:hover:not(:disabled) { background: var(--accent-hover); transform: translateY(-1px); }
+  #connect:active:not(:disabled) { transform: translateY(0); }
+  #connect:disabled { opacity: .55; cursor: wait; }
+  .state {
+    margin-top: 18px;
+    font-size: 14px;
+    min-height: 22px;
+  }
+  .state.ok   { color: var(--ok); }
+  .state.err  { color: var(--err); }
+  .state.busy { color: var(--muted); }
+  .spin {
+    display: inline-block;
+    width: 14px; height: 14px;
+    border: 2px solid var(--muted);
+    border-top-color: var(--ink);
+    border-radius: 50%;
+    animation: spin .8s linear infinite;
+    vertical-align: -2px;
+    margin-right: 8px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .hint { color: var(--muted); font-size: 12.5px; margin-top: 22px; line-height: 1.5; }
+  .hide { display: none; }
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="glyph">🔐</div>
+    <h1>Connect your Ledger</h1>
+    <p class="sub">Your hardware wallet is the seat of power. Grant it once — the wallet remembers forever.</p>
+    <ol id="steps">
+      <li>Plug in your Ledger and unlock it</li>
+      <li>Open the <strong>Ethereum</strong> app on the device</li>
+      <li>Click the button, then pick your Ledger in Chrome's chooser</li>
+    </ol>
+    <button id="pair">Connect your Ledger</button>
+    <div id="state" class="state busy" aria-live="polite"></div>
+    <p class="hint" id="hint">The grant is stored by Chrome in this browser profile only — nothing is uploaded, and no key ever leaves the device.</p>
+  </main>
+  <script src="pair.js"></script>
+</body>
+</html>

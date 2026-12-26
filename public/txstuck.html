@@ -1,0 +1,20 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Tx stuck</title>
+<style>
+body{font-family:system-ui;background:#1b1526;color:#eee;margin:0;padding:16px;font-size:13px}
+.badge{color:#ff8a80;font-weight:700;font-size:15px;margin-bottom:8px}
+.hash{font-family:monospace;font-size:10px;color:#b39ddb;word-break:break-all;margin:6px 0}
+.count{font-size:22px;font-weight:700;color:#ffd54f;margin:10px 0}
+button{background:#d73a49;color:#fff;border:0;border-radius:6px;padding:10px 14px;font-size:13px;cursor:pointer;width:100%;margin-top:10px}
+button:disabled{opacity:.5;cursor:default}
+.note{color:#aaa;font-size:11px;margin-top:8px}
+</style></head>
+<body>
+<div class="badge">⚠ No coronation witnessed</div>
+<div>The succession transaction has not confirmed, and the chain shows no <b>RegnantCrowned</b> for it, for:</div>
+<div class="count" id="count">…</div>
+<div class="hash" id="hash"></div>
+<div class="note" id="witness">(checking chain truth…)</div>
+<button id="clear">Send a clearing tx now</button>
+<div class="note">The clearing tx replaces the stuck one (same nonce, +50% fee) and requires device approval.</div>
+<script src="txstuck.js"></script>
+</body></html>

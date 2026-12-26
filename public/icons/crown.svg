@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <!-- SuccessionWallet: the rotating crown. Flat geometry only - legible at 16px. -->
+  <rect width="128" height="128" rx="24" fill="#6d4aff"/>
+  <g fill="#ffffff">
+    <!-- crown band -->
+    <rect x="30" y="82" width="68" height="12" rx="4"/>
+    <!-- crown body: three peaks from five points -->
+    <path d="M30 82 L26 44 L44 62 L64 34 L84 62 L102 44 L98 82 Z"/>
+  </g>
+  <circle cx="64" cy="36" r="9" fill="#ffd75e"/>
+</svg>

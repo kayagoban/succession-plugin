@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Probe Panel — T3/T4 (dev only)</title>
+<style>
+  body { font-family: ui-monospace, monospace; font-size: 12px; margin: 16px; background: #16121f; color: #ddd; }
+  button { display: block; width: 340px; margin: 6px 0; padding: 8px; background: #6d4aff; color: #fff; border: 0; border-radius: 6px; font-size: 13px; cursor: pointer; }
+  button.alt { background: #443366; }
+  input { width: 90px; background: #222; color: #eee; border: 1px solid #444; border-radius: 4px; padding: 4px; }
+  #out { white-space: pre-wrap; margin-top: 12px; color: #9a8fd8; max-height: 340px; overflow-y: auto; border-top: 1px solid #333; padding-top: 8px; }
+</style>
+</head>
+<body>
+<b>Probe panel — alarm-chain survival (T3) + quantum budget (T4)</b><br>
+dev-only page; drives the SW via the probe message room.<br>
+Log mirror: chrome.storage.local["swlog"] (one sink, obs.js).
+<div style="margin-top:10px;">
+  <button id="arm">Arm chain (T3)</button>
+  <button id="disarm" class="alt">Disarm chain</button>
+  <button id="status" class="alt">Status</button>
+  <button id="refresh" class="alt">Refresh log tail</button>
+  <hr>
+  <div style="color:#b7a4ff;">T5 dress rehearsal — alarm-as-resurrector (SW must be reloaded mid-fold!):</div>
+  <button id="fxStart" class="alt">Fixture: start (24 leaves)</button>
+  <button id="fxStatus" class="alt">Fixture: status</button>
+  <button id="fxStep" class="alt">Fixture: one manual step</button>
+  <button id="fxReset" class="alt">Fixture: reset</button>
+  <div style="color:#b7a4ff;margin-top:6px;">Ledger channel (device scenes):</div>
+  <button id="ledgerAttach" class="alt">Ledger: attach (parent read + verify)</button>
+  <button id="ledgerPair" class="alt">Ledger: open pair tab (chooser if needed)</button>
+  <div style="margin:8px 0;">Quantum ms: <input id="ms" value="25000"> <button id="quantum" style="display:inline;width:auto;">Run quantum (T4)</button></div>
+</div>
+<div id="livebar" style="margin:8px 0;padding:6px;background:#000;color:#7ee787;font-size:12px;">live: —</div>
+<div id="out"></div>
+<script src="probe_panel.bundle.js"></script>
+
+</body>
+</html>

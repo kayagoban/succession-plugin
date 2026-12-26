@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<title>Signing Harness — full device pipeline from page gesture</title>
+<style>
+ body { background:#0d0b14; color:#e8e5f0; font-family: system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 20px; }
+ h1 { font-size: 20px; color: #b7a4ff; }
+ button { background:#6d4aff; color:white; border:none; padding:12px 24px; font-size:16px; border-radius:8px; cursor:pointer; margin-top:16px; }
+ button:disabled { background:#444; }
+ #log { background:#000; padding:16px; border-radius:8px; font-family:monospace; font-size:12px; height:400px; overflow-y:auto; margin-top:20px; white-space: pre-wrap; color:#9f9; }
+ .info { color:#888; font-size:13px; }
+</style></head>
+<body>
+<h1>Signing Harness — SuccessionWallet first send via Ledger (full page gesture)</h1>
+<p class="info">Reads the canonical wallet on Sepolia, derives king+heir on the device, encodes transact(), signs with the Ledger, broadcasts.</p>
+<button id="go" disabled>Connect &amp; Sign</button>
+<pre id="log"></pre>
+<script type="module">
+const RPC = "https://ethereum-sepolia-rpc.publicnode.com";
+const CHAIN_ID = 11155111;
+const WALLET = "0xc67036c1604D8806a885DA453A3306B9288118BC";
+const FAMILY = "44'/60'/235711'/0/";
+const TO = "0xcFC62E23eeD29A5434eC6DE082d507fb7bFc735e";
+const VALUE = 100000000000000n; // 0.0001 ETH
+
+const IFACE = new ethers.Interface([
+  "function transact(address to, uint256 value, bytes data, address successorSigner) payable",
+  "function allowedSigner() view returns (address)",
+  "function hdPathIndex() view returns (uint64)",
+]);
+const provider = new ethers.JsonRpcProvider(RPC, CHAIN_ID, { staticNetwork: true });
+const fmtEth = w => (Number(w)/1e18).toFixed(4) + " ETH";
+const $ = id => document.getElementById(id);
+const log = m => { $("log").textContent += m + "\n"; };
+
+$("go").onclick = async () => {
+  $("go").disabled = true;
+  try {
+    log("reading kingdom from chain…");
+    const enc = s => IFACE.encodeFunctionData(s, []);
+    const [signer, idx] = await Promise.all([
+      provider.call({ to: WALLET, data: enc("allowedSigner()") }),
+      provider.call({ to: WALLET, data: enc("hdPathIndex()") }),
+    ]);
+    const crown = ethers.getAddress("0x"+signer.slice(26));
+    const index = Number(idx);
+    log(`crown: ${crown} (index ${index})`);
+    log("connecting Ledger… approve the browser USB chooser if shown");
+    const transport = await TransportWebUSB.create();
+    const app = new EthApp(transport);
+    log("deriving king on device…");
+    const king = await app.getAddress({ path: `${FAMILY}${index}` });
+    if (king.address.toLowerCase() !== crown.toLowerCase())
+      throw new Error(`Crown mismatch: chain ${crown} vs device ${king.address}`);
+    log("crown verified on device ✓");
+    log("deriving heir on device…");
+    const heir = await app.getAddress({ path: `${FAMILY}${index+1}` });
+    log(`heir: ${heir.address}`);
+    const data = IFACE.encodeFunctionData("transact", [TO, VALUE, "0x", heir.address]);
+    const fee = await provider.getFeeData();
+    const nonce = await provider.getTransactionCount(king.address);
+    const tx = ethers.Transaction.from({ type:2, chainId:CHAIN_ID, nonce, to:WALLET, value:0n, data,
+      gasLimit:300000n, maxFeePerGas:fee.maxFeePerGas ?? ethers.parseUnits("30","gwei"),
+      maxPriorityFeePerGas:fee.maxPriorityFeePerGas ?? ethers.parseUnits("0.1","gwei") });
+    log("THE LEDGER IS NOW ASKING — review and approve on the device screen");
+    const sig = await app.signTransaction(`${FAMILY}${index}`, tx.unsignedSerialized.replace(/^0x/,""), null);
+    log("device signed ✓");
+    const signed = ethers.Transaction.from({ nonce, to:WALLET, value:0n, data, type:2, chainId:CHAIN_ID,
+      gasLimit:300000n, maxFeePerGas:fee.maxFeePerGas ?? ethers.parseUnits("30","gwei"),
+      maxPriorityFeePerGas:fee.maxPriorityFeePerGas ?? ethers.parseUnits("0.1","gwei"),
+      signature:{ r:"0x"+sig.r, s:"0x"+sig.s, v: typeof sig.v === "number" ? sig.v : parseInt(sig.v,10) } });
+    log("broadcasting…");
+    const hash = await provider.send("eth_sendRawTransaction", [signed.serialized]);
+    log("✓✓✓ SUBMITTED: " + hash);
+    log("crown should now pass; check hdPathIndex.");
+  } catch (e) {
+    log("FAILED: " + (e?.message || e));
+  } finally { $("go").disabled = false; }
+};
+try { $("go").disabled = false; } catch {}
+</script>
+<script src="/vendor/ethers.umd.min.js"></script>
+<script src="/vendor/ledger.hw-app-eth.js"></script>
+<script src="/vendor/ledger.hw-transport-webusb.js"></script>
+</body></html>

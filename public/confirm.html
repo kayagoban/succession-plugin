@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html>
+<head>
+<title>Confirm Transaction — Succession Wallet</title>
+<meta charset="utf-8">
+<style>
+  body { font: 14px system-ui, sans-serif; width: 90%; margin: 0 auto; padding: 12px; background: #111; color: #eee; }
+  h1 { font-size: 15px; margin: 0 0 8px; }
+  .row { display: flex; justify-content: space-between; padding: 4px 0; font-family: ui-monospace, monospace; font-size: 12px; }
+  .addr { font-family: ui-monospace, monospace; font-size: 11px; color: #9a8fd8; word-break: break-all; }
+  .bal { font-size: 16px; font-weight: 600; }
+  .muted { color: #888; font-size: 11px; margin-top: 8px; }
+  .btns { display: flex; gap: 8px; margin-top: 12px; }
+  button { padding: 9px; border: 0; border-radius: 6px; font-size: 13px; cursor: pointer; }
+  #apr { background: #6d4aff; color: #fff; flex: 1; }
+  #rej { background: #333; color: #ccc; flex: 1; }
+  .note { font-size: 11px; color: #888; margin-top: 10px; }
+  .row .v { color: #fff; word-break: break-all; text-align: right; max-width: 180px; }
+</style>
+</head>
+<body>
+  <h1>Succession Wallet</h1>
+  <div class="addr" id="wallet">…</div>
+  <div class="row"><span id="netLabel">ETH</span><span class="bal" id="eth">—</span></div>
+  <div class="muted">example wallet · every send is a succession</div>
+  <script src="popup.js"></script>
+</body>
+</html>

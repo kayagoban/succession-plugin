@@ -2,12 +2,13 @@
 // transport; the service worker asks via runtime messages. Signing recipe
 // is byte-identical to ui/ceremony.html (the silicon-proven pattern).
 
-import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
-import * as EthAppModule from "@ledgerhq/hw-app-eth";
+// // @ledgerhq dependency removed (npm audit: it was the sole carrier of every advisory; the ledger lane rests and never bundled it). Re-add on lane resurrection.
+// import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
+// import * as EthAppModule from "@ledgerhq/hw-app-eth";
 import { ethers } from "ethers";
 import { parallelProof } from "succession-library-js";
 
-const EthApp = EthAppModule.default;
+// const EthApp = EthAppModule.default;
 
 let transport = null, eth = null;
 
@@ -26,11 +27,11 @@ async function ensureApp() {
   // gesture. If null, pairing has not been run in this extension origin -
   // the error says so; the fix is a first-run pairing, not a mid-signing
   // relay (the -17 lesson: pairing never belongs in the hot path).
-  const t = await TransportWebUSB.openConnected();
-  if (!t) throw new Error("Ledger not paired with this extension - run the pairing window first (succession_pair)");
-  transport = t;
-  eth = new EthApp(transport);
-  return eth;
+  // const t = await TransportWebUSB.openConnected();
+  // if (!t) throw new Error("Ledger not paired with this extension - run the pairing window first (succession_pair)");
+  // transport = t;
+  // eth = new EthApp(transport);
+  // return eth;
 }
 
 // DEVICE DISAPPEARANCE = RELEASE THE CLAIM (project policy,, the

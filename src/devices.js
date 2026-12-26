@@ -19,11 +19,12 @@
 // mutable the flows set — one variable, one switch.
 
 import { ethers, HDNodeWallet, Mnemonic } from "ethers";
-import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
-import * as EthAppModule from "@ledgerhq/hw-app-eth";
+// // @ledgerhq dependency removed (npm audit: it was the sole carrier of every advisory; the ledger lane rests and never bundled it). Re-add on lane resurrection.
+// import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
+// import * as EthAppModule from "@ledgerhq/hw-app-eth";
 import { obslog } from "./obs.js";
 
-const EthApp = EthAppModule.default;
+// const EthApp = EthAppModule.default;
 
 // ---- software body (set at unlock / recovery-phrase continue) ------------
 export let SOFTWARE_DEVICE = null; // the one mutable switch

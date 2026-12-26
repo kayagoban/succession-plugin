@@ -34,7 +34,8 @@
 // witness). This file now IMPORTS its own ideas — the pattern speaks once,
 // here and everywhere. Target achieved: thinner than the promotion-day
 // body, same behavior, same receipts.
-import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
+// // @ledgerhq dependency removed (npm audit: it was the sole carrier of every advisory; the ledger lane rests and never bundled it). Re-add on lane resurrection.
+// import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
 import { obslog, setPageState, bootDerive } from "./pagekit.js";
 
 const $ = (id) => document.getElementById(id);
@@ -75,7 +76,7 @@ async function pair() {
   await obslog("pair", "pair.click", "gesture received, calling TransportWebUSB.request()");
   const t0 = performance.now();
   try {
-    const t = await TransportWebUSB.request();
+    // const t = await TransportWebUSB.request();
     await obslog("pair", "pair.granted", { afterMs: Math.round(performance.now() - t0), vendorId: t.device?.vendorId, productId: t.device?.productId });
     await t.close();
     setPageState("state", "ok", "✓ Paired. This wallet may now reach your Ledger silently.");

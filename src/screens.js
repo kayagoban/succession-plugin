@@ -40,7 +40,8 @@ import { TOKENS } from "./constants.gen.js";
 import { setSoftwareDevice, clearSoftwareDevice, hasSoftwareDevice, ledgerPresent, effectiveDevice } from "./devices.js";
 import { obslog } from "./obs.js";
 import { wizButtons } from "./pagekit.js";
-import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
+// // @ledgerhq dependency removed (npm audit: it was the sole carrier of every advisory; the ledger lane rests and never bundled it). Re-add on lane resurrection.
+// import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
 import { $, trace, FIRST_SIGNER_PATH, NET_NAME } from "./screens-internals.js";
 import { viewGenesisPending, viewTxAcceptance } from "./views.js";
 import { foldCoordinator } from "succession-library-js";
@@ -319,7 +320,7 @@ export function renderLedgerUSB(onNext, onBack, onPresent) {
     if (btn) { btn.disabled = true; btn.innerHTML = "Waiting for Chrome's chooser…"; }
     state("Choose your Ledger in Chrome's dialog.");
     try {
-      const t = await TransportWebUSB.request();
+      // const t = await TransportWebUSB.request();
       await t.close();
       obslog("setup", "ledgerUSBGranted", {});
       hasGrant = true;

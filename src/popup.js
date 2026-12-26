@@ -24,7 +24,8 @@ import { ethers, JsonRpcProvider } from "ethers";
 import { signPending, signMessagePending, scrapePending } from "./pipelines.js";
 import { underfundCheck, serialSignPersonal, serialSignTypedData, makeProofBuilder, VALIDITY_WINDOW_BLOCKS, windowOfJS, MESSAGE_LANE_ROOT, anchorArtifact, makeLeanArtifact, xpubForLane } from "succession-library-js";
 import { FIRST_SIGNER_PATH } from "./screens-internals.js";
-import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
+// // @ledgerhq dependency removed (npm audit: it was the sole carrier of every advisory; the ledger lane rests and never bundled it). Re-add on lane resurrection.
+// import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
 import { getRpc, CHAIN_ID, WALLET, FAMILY, REGISTRY } from "./mode.js";
 import { getCurrentWallet } from "./mode.js";
 import { effectiveDevice } from "./devices.js";
@@ -465,7 +466,7 @@ chrome.runtime.onMessage.addListener((msg) => {
         pairBtn.disabled = true;
         pairBtn.textContent = "Choose the Ledger in Chrome's dialog…";
         try {
-          const t = await TransportWebUSB.request();
+          // const t = await TransportWebUSB.request();
           await t.close();
           stage("Paired \u2713 — handing back to the signer");
           chrome.runtime.sendMessage({ kind: "pair-done" });

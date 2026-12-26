@@ -1,0 +1,18 @@
+SUCCESSION-PLUGIN LICENSE LAYER
+===============================
+
+The SuccessionWallet browser extension — its sources, screens, tests,
+and build scripts — is dedicated to the public domain:
+
+  CC0 1.0 (Creative Commons Zero)
+  https://creativecommons.org/publicdomain/zero/1.0/
+
+It consumes succession-library-js (https://github.com/kayagoban/succession-library-js)
+as an external dependency; that library's licence layer (CC0 for the
+protocol core, MIT for the re-exported mmr-js dialect) travels with it
+and is not reproduced here.
+
+Third-party runtime dependencies keep their own licences (ethers: MIT;
+@metamask/safe-event-emitter: MIT; events: MIT).
+
+package.json declares:  "CC0-1.0"

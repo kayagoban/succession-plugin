@@ -10,7 +10,7 @@
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "CC0-1.0",
   "devDependencies": {
     "esbuild": "^0.28.2",
     "jsdom": "31.3.0"

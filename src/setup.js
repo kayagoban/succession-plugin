@@ -130,8 +130,8 @@ const RENDER = {
   choice() {
     renderConnectChoice(
       async () => {
-        // THE BIRTH MOMENT: the click on
-        // "New software wallet" is where the wallet is BORN — the secret
+        // THE DEPLOY MOMENT: the click on
+        // "New software wallet" is where the wallet is DEPLOYED — the secret
         // provisions here (plaintext local storage; trusted set: Chrome's
         // profile, named and accepted), and genesis receives it, never
         // creates it. ensureSoftwareMnemonic is idempotent: a second click
@@ -161,7 +161,7 @@ const RENDER = {
   // ---- THE SOFTWARE LANE (unprefixed names) --------------------------------
   // software and phrase DELETED: the keystore
   // funnel entry and the one-show mnemonic page belonged to the retired lock design.
-  // The wallet is born at the choice click (ensureSoftwareMnemonic).
+  // The wallet is deployed at the choice click (ensureSoftwareMnemonic).
 
   softwareGenesis() {
     // THE NO-LOCK GENESIS
@@ -174,7 +174,7 @@ const RENDER = {
     // ◀ Back → the choice fork (always, even mid-mine — backing out does
     // not destroy; the mine keeps running orphaned).
     // Next ▶ INACTIVE until the mine's artifact exists (the view owns the
-    // gate — the pair born-disabled, unlocked at mine-done).
+    // gate — the pair deployed-disabled, unlocked at mine-done).
     // NEXT LANDS ON THE MONITOR
     // funding and tx-acceptance stations are DISSOLVED — no more packaging
     // interstitials; the monitor builds the package itself from the live
@@ -506,12 +506,12 @@ async function renderDeployedBody({ viaLedger, balanceRoute }) {
       // schedule (session's minedSchedule — written at mine completion,
       // before the wallet could exist) is bound to the wallet here, the
       // moment the registry PROVES deployment. This is the one writer:
-      // every proof passes through the monitor, so every wallet is born
+      // every proof passes through the monitor, so every wallet is deployed
       // with its voice. The record dies with currentWallet (scrape/reset).
       // THE SCHEDULE IS NOT STATE
       // is retired): the wallet of record is identity, derivable on demand
       // (mnemonic → firstSigner → Registry.walletOf), and the wallet's
-      // birthHeight is the contract's own immutable. Nothing is persisted at
+      // deployHeight is the contract's own immutable. Nothing is persisted at
       // proof. The mine's minedSchedule (chrome.storage.session) stays the
       // ONLY memory — written at mine completion, consumed at sign time. If
       // the browser dies between mine and sign, the peaks die with the
@@ -606,7 +606,7 @@ async function runLedgerWalletOfGate() {
   navigate(hashOf("ledgerGenesis"));
 }
 
-// THE LEDGER MINE (— unchanged from its birth this session.
+// THE LEDGER MINE (— unchanged from its deployment this session.
 async function ledgerMine({ count, onProgress }) {
   if (count === undefined) throw new Error("ledgerMine: count required (the caller owns the horizon — CPU-loop law)");
   const stem = await new Promise((resolve, reject) => {

@@ -141,8 +141,8 @@ function confirmMode(pc) {
         if (!storedNow) { el.textContent = "? (no wallet of record)"; return; }
         const p = new ethers.JsonRpcProvider(await getRpc(), CHAIN_ID, { staticNetwork: true });
         const bh = BigInt(await p.call({ to: storedNow, data: new ethers.Interface([
-          "function birthHeight() view returns (uint64)",
-        ]).encodeFunctionData("birthHeight", []) }));
+          "function deployHeight() view returns (uint64)",
+        ]).encodeFunctionData("deployHeight", []) }));
         const w = windowOfJS(pc.height, Number(bh), VALIDITY_WINDOW_BLOCKS);
         el.textContent = `${w} (key m/44'/60'/23571113'/0/${w})`;
       } catch (e) {
@@ -213,7 +213,7 @@ function confirmMode(pc) {
       if (l2) l2.textContent = "waiting…";
       if (l3) l3.textContent = "waiting…"; }
     // Window identity for display (public chain data — safe pre-unlock;
-    // the SECRET loading stays post-Sign inside doSerialSign): birthHeight
+    // the SECRET loading stays post-Sign inside doSerialSign): deployHeight
     // comes from the CONTRACT, not a stored copy.
     (async () => {
       const el = $("winRow");
@@ -228,8 +228,8 @@ function confirmMode(pc) {
         if (!storedNow) { el.textContent = "? (no wallet of record)"; return; }
         const p = new ethers.JsonRpcProvider(await getRpc(), CHAIN_ID, { staticNetwork: true });
         const bh = BigInt(await p.call({ to: storedNow, data: new ethers.Interface([
-          "function birthHeight() view returns (uint64)",
-        ]).encodeFunctionData("birthHeight", []) }));
+          "function deployHeight() view returns (uint64)",
+        ]).encodeFunctionData("deployHeight", []) }));
         const w = windowOfJS(pc.height, Number(bh), VALIDITY_WINDOW_BLOCKS);
         el.textContent = `${w} (key m/44'/60'/23571113'/0/${w})`;
       } catch (e) {
@@ -486,7 +486,7 @@ chrome.runtime.onMessage.addListener((msg) => {
 // click, same gesture-anchor law as doSign. Loads the schedule artifact
 // from local storage (written at deployment; wallet-of-record gated),
 // restores the software device from the session unlock, derives
-// birthHeight from the artifact, and calls serialSignPersonal. The result
+// deployHeight from the artifact, and calls serialSignPersonal. The result
 // is the ABI-encoded blob string — relayed back to the dapp verbatim.
 async function doSerialSign(pc) {
   const announce = (m) => { try { stage(m); } catch { console.log("[confirm-stage]", m); } };
@@ -498,7 +498,7 @@ async function doSerialSign(pc) {
   // lane is one derivation chain:
   //  mnemonic → firstSigner → Registry.walletOf → wallet (must equal the
   //  wallet of record — the chain itself performs the ownership check)
-  //  → the wallet's birthHeight (the contract's immutable)
+  //  → the wallet's deployHeight (the contract's immutable)
   //  → the mined schedule's peaks from session (THE ONLY MEMORY).
   // A browser restart loses session — the refusal says re-mine, loudly.
   const DEVICE = await effectiveDevice(CHAIN_ID);
@@ -517,8 +517,8 @@ async function doSerialSign(pc) {
   if (chainWallet.toLowerCase() !== stored.toLowerCase())
     throw new Error(`Identity mismatch: the wallet of record is ${stored} but the registry says ${chainWallet} for this device.`);
 
-  const bhData = new ethers.Interface(["function birthHeight() view returns (uint64)"]).encodeFunctionData("birthHeight", []);
-  const birthHeight = Number(BigInt(await p.call({ to: stored, data: bhData })));
+  const bhData = new ethers.Interface(["function deployHeight() view returns (uint64)"]).encodeFunctionData("deployHeight", []);
+  const deployHeight = Number(BigInt(await p.call({ to: stored, data: bhData })));
 
   // THE ONLY MEMORY, THREE COPIES, ONE WRITER: local working copy (mine-
   // authored, graft-promoted), the write-once shadow (origin — read ONLY
@@ -739,11 +739,11 @@ async function doSerialSign(pc) {
   const { encoded } = pc.typedData
     ? await serialSignTypedData(
         { typedData: pc.typedData, height: pc.height },
-        signCfg, announce, DEVICE, minedSchedule, birthHeight, VALIDITY_WINDOW_BLOCKS, buildProof,
+        signCfg, announce, DEVICE, minedSchedule, deployHeight, VALIDITY_WINDOW_BLOCKS, buildProof,
       )
     : await serialSignPersonal(
         { messageHex: pc.messageHex, height: pc.height },
-        signCfg, announce, DEVICE, minedSchedule, birthHeight, VALIDITY_WINDOW_BLOCKS, buildProof,
+        signCfg, announce, DEVICE, minedSchedule, deployHeight, VALIDITY_WINDOW_BLOCKS, buildProof,
       );
   announce("blob assembled and signed ✓");
   // THE SIGN TIMELINE SUMMARY (: click → signing,
@@ -785,7 +785,7 @@ async function doSerialSign(pc) {
 
 async function doSign() {
   // THE TWIN'S LAW, FULLY APPLIED (steal from popup-tab.js:77): the log and
-  // finish callbacks passed into signPending must be BORN IN THIS SCOPE —
+  // finish callbacks passed into signPending must be DEPLOYED IN THIS SCOPE —
   // self-contained, no cross-closure references. The 0.3.59 lesson: the
   // bundler scoping hoisted the announcer into the confirm closure, leaving
   // doSign's `stage` unresolved even though source had it at module scope.

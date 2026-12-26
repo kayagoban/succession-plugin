@@ -65,7 +65,7 @@ export const xpubForLane = (_mnemonic, _laneRoot) => "xpub" + "1".repeat(20);
 // geometry assertions live in the real lib's own nets.
 export const makeLeanArtifact = ({ lane, stemXpub, width, peaks, root }) => ({
   version: 1, kind: "lean", lane: lane ?? "m/test", stemXpub, width: Number(width),
-  peaks: (peaks ?? []).map(String), root: String(root), birthHeight: null,
+  peaks: (peaks ?? []).map(String), root: String(root), deployHeight: null,
 });
 
 // THE FOLD SEAM: the plugin consumes the library's fold

@@ -126,8 +126,8 @@ test("S1b warning -> softwareGenesis (THE FORK IS CLOSED, snip ruling Dec 24)", 
   // THE FORK IS CLOSED: the ledger lane is snipped (the serial pipeline
   // signs raw digests, which Ledger firmware cannot perform), so warning's
   // "I understand" hands STRAIGHT to softwareGenesis. The choice screen is
-  // never born from the funnel. Probe-proven pin: the click must land the
-  // visitor on the software lane's birth screen (whichever observable the
+  // never deployed from the funnel. Probe-proven pin: the click must land the
+  // visitor on the software lane's deployment screen (whichever observable the
   // harness shows — hash and/or rendered h1).
   $("wizNext").click();
   await settle();

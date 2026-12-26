@@ -1086,7 +1086,7 @@ function ensureBalanceScaffold(lane) {
 // The readout of every public field on SuccessionWallet
 // ): blockchain engineers get the contract's whole state on the
 // balance page. One eth_call per getter, rebuilt on the page's own poll.
-const WALLET_FIELDS = ["signer", "hdPathIndex", "stipend", "birthHeight",
+const WALLET_FIELDS = ["signer", "hdPathIndex", "stipend", "deployHeight",
   "validityWindow", "maxHeightAhead", "serialRoot", "scheduleWidth", "messageSigner"];
 // Shadow: the last text written per field. The poll re-reads every pass;
 // textContent is written only when the value actually changed, so the rows
@@ -1127,7 +1127,7 @@ const FIELD_TIPS = {
   "messageSigner": "The address that signs serial message signatures RIGHT NOW — valid only while its window is current. It changes on its own every validityWindow blocks as the schedule advances (not tied to hdPathIndex).",
   "hdPathIndex": "Which key in the schedule is currently in charge (0 = the first). Advances one step per window.",
   "stipend": "The per-action allowance the contract pays from its own balance, so schedule signatures never need ETH of their own.",
-  "birthHeight": "The block the wallet was created at. Every schedule window is counted from here.",
+  "deployHeight": "The block the wallet was created at. Every schedule window is counted from here.",
   "validityWindow": "How long each signing key is valid: one window, one key. When the window closes the key is retired and the next one takes over.",
   "maxHeightAhead": "Break-glass ceiling: how far into the future a signature may claim to speak. Bounds expiry drift.",
   "serialRoot": "The one-line cryptographic commitment over every address in the schedule. The chain stores only this; the keys stay with you.",
@@ -1162,7 +1162,7 @@ async function fieldRows(myWallet) {
         //  — validity comes from the window clock, not hdPathIndex).
         const hp = document.createElement("div");
         hp.className = "row";
-        hp.innerHTML = `<span style="color:#90ee90;" title="The derivation path of the MESSAGE signer — the key signing serial message signatures in the CURRENT window. Read-only; the window clock advances it every validityWindow blocks.">current valid message signer HDPath</span><span class="v" style="color:#90ee90;" title="m/44'/60'/23571113'/0/<n> — the <n> is the CURRENT window index: (current block − birthHeight) / validityWindow, read from the chain. Distinct from the transaction lane above: messages and transactions speak with different keys of the same schedule."><span class="roller" id="msgHdPathVal"><span class="rollcol"><span class="line">—</span></span></span></span>`;
+        hp.innerHTML = `<span style="color:#90ee90;" title="The derivation path of the MESSAGE signer — the key signing serial message signatures in the CURRENT window. Read-only; the window clock advances it every validityWindow blocks.">current valid message signer HDPath</span><span class="v" style="color:#90ee90;" title="m/44'/60'/23571113'/0/<n> — the <n> is the CURRENT window index: (current block − deployHeight) / validityWindow, read from the chain. Distinct from the transaction lane above: messages and transactions speak with different keys of the same schedule."><span class="roller" id="msgHdPathVal"><span class="rollcol"><span class="line">—</span></span></span></span>`;
         el.insertAdjacentElement("afterend", hp);
       }
       if (name === "signer") {
@@ -1189,10 +1189,10 @@ async function fieldRows(myWallet) {
   // is DERIVED locally on the proven library path: the mnemonic the
   // extension already holds (session, then local) run through the
   // MESSAGE lane at the CURRENT WINDOW index. THE INDEX IS THE PROTOCOL'S
-  // (SerialSigner.sol): windowOf(height) = (height − birthHeight) /
+  // (SerialSigner.sol): windowOf(height) = (height − deployHeight) /
   // validityWindow, and window i's leaf is ordinal i+1 (1-based) — leaf
   // index i, the address at lane path m/44'/60'/23571113'/0/i. All three
-  // inputs are CHAIN READS (the contract's own birthHeight and
+  // inputs are CHAIN READS (the contract's own deployHeight and
   // validityWindow — never the constants; the block height from the same
   // provider), re-read every poll, so the displayed key flips exactly when
   // its window does — every validityWindow blocks — regardless of
@@ -1209,13 +1209,13 @@ async function fieldRows(myWallet) {
       return root.derivePath(`${MESSAGE_LANE_ROOT}${Number(idx)}`).address;
     } catch (e) { obslog("popup", "fieldRead", { field: "messageSigner", err: String(e?.message || e) }); return "—"; }
   };
-  // The window clock, from chain truth. birthHeight/validityWindow arrive
+  // The window clock, from chain truth. deployHeight/validityWindow arrive
   // decoded from the field reads below; the height is read fresh.
-  const currentWindowIndex = async (birthHeight, validityWindow) => {
+  const currentWindowIndex = async (deployHeight, validityWindow) => {
     try {
       const p = await makeRpcProvider();
       const now = Number(await p.getBlockNumber());
-      const bh = Number(birthHeight), vw = Number(validityWindow);
+      const bh = Number(deployHeight), vw = Number(validityWindow);
       if (!Number.isFinite(now) || !(bh >= 0) || !(vw > 0)) return null;
       return { idx: Math.floor(Math.max(0, now - bh) / vw), now, bh, vw };
     } catch (e) {
@@ -1248,14 +1248,14 @@ async function fieldRows(myWallet) {
   });
   // THE MESSAGE SIGNER PASS (async — it reads the block height): the
   // index is the WINDOW CLOCK's (the protocol's own law, SerialSigner.sol),
-  // never hdPathIndex: idx = (now − birthHeight) / validityWindow, all
+  // never hdPathIndex: idx = (now − deployHeight) / validityWindow, all
   // three from chain reads this poll landed. Writes the ADDRESS row and
   // its companion MESSAGE-HDPATH row together.
   {
     const node = _fields.nodes["messageSigner"];
     const hp = document.getElementById("msgHdPathVal");
     if (node) {
-      const bh = _fields.shadow["birthHeight"];
+      const bh = _fields.shadow["deployHeight"];
       const vw = _fields.shadow["validityWindow"];
       const clk = (bh != null && vw != null) ? await currentWindowIndex(bh, vw) : null;
       if (clk == null) {

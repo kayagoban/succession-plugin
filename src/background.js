@@ -514,7 +514,7 @@ async function confirmMessageWithUser(details) {
 // (addresses/paths/peaks/width) rode the setupHandoff and is persisted to
 // THE SCHEDULE IS NOT STATE
 // retired): the signing path derives identity on demand (mnemonic →
-// firstSigner → Registry.walletOf → wallet, birthHeight from the contract)
+// firstSigner → Registry.walletOf → wallet, deployHeight from the contract)
 // and takes its only memory (the mined schedule's peaks) from session.
 // loadSerialArtifact and the SERIAL_ARTIFACT_KEY constant died with it.
 
@@ -1597,7 +1597,7 @@ const PAGE_HANDLERS = {
 // ---------- DOOR: the message rooms ----------
 // Every PAGE_HANDLERS room is a crossing from a page into the worker.
 // roomDoor emits one in/out door pair per request (id-paired), for every
-// room in the map — a room added tomorrow is born with its record. The
+// room in the map — a room added tomorrow is deployed with its record. The
 // out line carries the payload the room handed to sendResponse (not the
 // handler's `true` return). Quiet rooms (chatter/poll) opt out via
 // DOOR_QUIET (success lines skipped; errors still logged).

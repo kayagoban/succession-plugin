@@ -64,7 +64,7 @@ export function installErrorTrap(source) {
 // and the answer line, sharing an id, so the GAP between them is visible
 // (the 1ms-answer-vs-470ms-answer asymmetry was the whole diagnosis of the
 // sign failure). We do NOT intercept foreign libraries — we wrap
-// our own door functions, so a new room/op is BORN with its record.
+// our own door functions, so a new room/op is DEPLOYED with its record.
 //
 // door(name, fn) -> a wrapped fn that emits:
 //  [door:NAME] in { id, args }

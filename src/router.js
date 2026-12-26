@@ -62,7 +62,7 @@ export const ROUTES = {
   // link lands truthfully, the funnel just never offers the lane. The
   // fork itself is closed at the screen seam: warning's "I understand"
   // hands straight to softwareGenesis (screens.js), so the choice screen
-  // and its Ledger offer are never born from the funnel.
+  // and its Ledger offer are never deployed from the funnel.
   warning:        { guard: () => "" },
   choice:         { guard: (c) => (c.rpcGate ? "" : "rpc") },
   // ---- THE SOFTWARE LANE (unprefixed names; the software lane keeps the
@@ -71,7 +71,7 @@ export const ROUTES = {
   // funnel entry), `phrase` (the one-show mnemonic page) and
   // `softwareUnlock` (the password prompt) are DELETED — the current design
   // has no funnel entry to guard, no phrase page to show, no unlock to
-  // demand. Birth happens at the choice click; the secret is the local
+  // demand. Deployment happens at the choice click; the secret is the local
   // plaintext key. Strays to the old hashes fall through the unknown-hash
   // chain (rpc -> warning -> lane balance) honestly.
   softwareGenesis:{ guard: (c) => (c.rpcGate ? "" : "rpc") },

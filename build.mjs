@@ -31,4 +31,4 @@ await esbuild.build({
 import { cpSync, mkdirSync } from "fs";
 mkdirSync("dist", { recursive: true });
 cpSync("public", "dist", { recursive: true });
-console.log("built → plugin/dist (load unpacked in chrome://extensions)");
+console.log("built → dist (load unpacked in chrome://extensions)");

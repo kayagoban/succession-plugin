@@ -9,7 +9,6 @@ export const signMessagePending = async () => "0x0";
 export const serialSignPersonal = async () => ({ blob: {}, encoded: "0x" });
 export const underfundCheck = async () => ({ underfunded: false });
 export const deployWalletPending = async (opts) => ({ hash: "0x" + "ab".repeat(32), receipt: { status: 1, blockNumber: 123 }, wallet: "0x" + "cd".repeat(20) });
-export const COURIER_PATH = "44'/60'/0'/0/0";
 // MESSAGE_LANE_ROOT: the balance page's message-signer rows derive
 // from this lane; the stub mirrors the real library's surface so the test
 // bundle compiles against the same import set.
@@ -59,9 +58,6 @@ export const mineFromXpub = async (_provider, _oracle, _xpub, opts = {}) => {
   };
 };
 export const xpubForLane = (_mnemonic, _laneRoot) => "xpub" + "1".repeat(20);
-// THE COURIER SEAM (funding gate): a deterministic pseudo-address so
-// the screens net can pin "courier displayed" without real HD derivation.
-export const courierAddress = (_mnemonic, _path) => "0x" + "c0".repeat(20);
 
 // THE HEAL'S IMPORTS (first-rig lesson): popup.js's sign path now
 // upgrades bare-triple artifacts to lean; the teststub mirrors the exports

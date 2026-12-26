@@ -34,7 +34,7 @@ import { deployWalletPending } from "./pipelines.js";
 import { MESSAGE_LANE_STEM } from "./lane.js";
 import { REGISTRY_IFACE } from "./abi.js";
 import { STIPEND_WEI, VALIDITY_WINDOW_BLOCKS, MAX_HEIGHT_AHEAD_BLOCKS,
-         COURIER_PATH, makeFastNode, mineFromXpub,
+         makeFastNode, mineFromXpub,
          verifyParentNode } from "succession-library-js";
 import { resolveRoute, navigate, goBack, hashOf, currentRoute, ROUTES,
          reconcile, markRendered } from "./router.js";
@@ -669,7 +669,7 @@ async function start() {
     // session.clear is NOT enough — the current signer listener re-seeds session
     // state from its own CROWN_CURSOR on the next block tick, resurrecting
     // the dead wallet's schedule (
-    // OLD courier/root and reverted). The reset must demobilize every
+    // OLD funder/root and reverted). The reset must demobilize every
     // writer BEFORE clearing: the current signer alarm stopped, the cursor nulled
     // (a null cursor re-syncs from the live head, not from memory).
     try { await chrome.alarms.clear(ALARMS.CROWN); } catch {}

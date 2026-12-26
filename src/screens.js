@@ -76,9 +76,6 @@ export function pagePoll(markerId, tick, { ms = 5000, immediate = true } = {}) {
 // The deployment first signer path: the canonical
 // deployment family is f=0 — m/44'/60'/235711'/0/0 is the firstSigner.
 // (The FAMILY constant is the harness test-generation index, family 128.)
-// The account that PAYS for the deployment: the software wallet's standard
-// Ethereum HDPath.
-const FUNDING_FROM_PATH = "44'/60'/0'/0/0";
 
 // Screen-render trace: every render and every button outcome lands in the
 // shared swlog (obslog → chrome.storage.local["swlog"]), so a click that
@@ -429,7 +426,7 @@ export function renderSoftwareSetup(onCreated) {
 export function renderRecoveryPhrase(mnemonic, onDone) {
   trace("recoveryPhrase");
   // PURE WORDS AGAIN (the lane split ruling): the funding gate,
-  // courier display, poll and Copy button built earlier this session all
+  // funder display, poll and Copy button built earlier this session all
   // die here — the phrase page is the one-show backup-words screen it was
   // at morning. The AUTO-MAX measurement moved to the funding page.
   document.body.innerHTML = `
@@ -676,7 +673,7 @@ export function renderWalletFunding(onNext, onCancel, opts = {}) {
     onNext({ ...opts, amountEth: amt });
   };
   // THE AUTO-MAX: send as much as possible of what
-  // the courier holds — but never so much that the deployment's gas cannot
+  // the funder holds — but never so much that the deployment's gas cannot
   // also be paid from the same account. The ceiling is MEASURED, not
   // narrated: eth_estimateGas on the real createWallet (free, throwaway)
   // times the node's eth_gasPrice, ×1.3 headroom, over a floor so a ~free
@@ -685,18 +682,19 @@ export function renderWalletFunding(onNext, onCancel, opts = {}) {
     const marker = () => document.getElementById("wfAuto");
     const p = new JsonRpcProvider(await getRpc(), CHAIN_ID, { staticNetwork: true });
     try {
-      // the courier is the phrase's canonical account; opts.courier carries
-      // it (setup.js derives from the device — same account the mine used).
-      const courier = opts.courier;
-      if (!courier) throw new Error("courier address not provided");
-      const bal = await p.getBalance(courier);
+      // the funder is the phrase's canonical account (the standard Ethereum
+      // HDPath); opts.funder carries it — setup.js derives from the device,
+      // same account the mine used.
+      const funder = opts.funder;
+      if (!funder) throw new Error("funder address not provided");
+      const bal = await p.getBalance(funder);
       // the deployment tx: createWallet with the REAL mined schedule.
       const data = REGISTRY_IFACE.encodeFunctionData("createWallet", [
         opts.firstSigner || "0x" + "11".repeat(20),
         BigInt(STIPEND_WEI), VALIDITY_WINDOW_BLOCKS, opts.scheduleWidth || 12600,
         opts.scheduleRoot || ethers.ZeroHash, MAX_HEIGHT_AHEAD_BLOCKS,
       ]);
-      const est = await p.estimateGas({ from: courier, to: REGISTRY, data, value: bal });
+      const est = await p.estimateGas({ from: funder, to: REGISTRY, data, value: bal });
       const gp = (await p.getFeeData()).gasPrice ?? 0n;
       // SAFETY FLOOR (: "give it a little bit of safety room"):
       // a ~free node must still reserve for a fee-market day. 30 gwei × the
@@ -710,7 +708,7 @@ export function renderWalletFunding(onNext, onCancel, opts = {}) {
         `(reserving ~${fmt4(headroom)} ETH for the deployment's gas).`;
       const amt = $("wfAmt");
       if (amt && maxSend > 0n) amt.value = fmt4(maxSend);
-      trace("walletFunding.autoMax", { courier, balance: String(bal), gasEst: String(est), maxSend: String(maxSend) });
+      trace("walletFunding.autoMax", { funder, balance: String(bal), gasEst: String(est), maxSend: String(maxSend) });
     } catch (e) {
       trace("walletFunding.autoMaxFail", String(e?.message || e));
       if (marker()) marker().textContent = "Auto-sizing unavailable — the default below is safe to edit.";
@@ -742,7 +740,7 @@ export function renderTxAcceptance(onSign, onCancel, opts = {}) {
     ["scheduleRoot", sched ? sched.root : "—"],
     ["maxHeightAhead", `${MAX_HEIGHT_AHEAD_BLOCKS} blocks`],
     ["chain", (NET_NAME[CHAIN_ID] || `Chain ${CHAIN_ID}`)],
-    ["funding from", FUNDING_FROM_PATH],
+    ['funding from', "44'/60'/0'/0/0"],
   ];
   // The injected signer: derive first (the latch is the VIEW's), fill the
   // row, then hand the enriched opts to the caller's onSign.

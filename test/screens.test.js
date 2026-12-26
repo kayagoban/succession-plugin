@@ -278,19 +278,19 @@ test("S1k phrase continue enters the genesis chain", () => {
   // the phrase's continue now enters genesisPending, not balance (the
   // colleague's chain). Pinned at the screens seam; popup's wiring is
   // exercised by the live-fire. NOTE: the funding gate (Dec 20) starts
-  // Continue DISABLED and unlocks on a funded courier balance; this stub
+  // Continue DISABLED and unlocks on a funded funder balance; this stub
   // chain answers a funded balance, so settle-then-click.
 });
 test("S1k-2 phrase page is PURE WORDS (the lane split ruling, Dec 20)", () => {
   // The funding gate lived here for one sitting and died the same day
-  // (the redesign + lane split: the courier is MetaMask, the phrase page
+  // (the redesign + lane split: the funder is MetaMask, the phrase page
   // never charges anyone). Pinned as the SUPERSEDED shape's tombstone:
   // the page shows the words and its Continue fires, unconditionally —
-  // no courier display, no poll, no locked button.
+  // no funder display, no poll, no locked button.
   let entered = false;
   screens.renderRecoveryPhrase(MNEMONIC, () => { entered = true; });
   assert.ok(document.querySelector(".phrase"), "the phrase is displayed");
-  assert.equal($("phCourier"), null, "no courier display (gate dead)");
+  assert.equal($("phFunder"), null, "no funder display (gate dead)");
   assert.equal($("phDone").disabled, false, "Continue never locked");
   $("phDone").click();
   assert.equal(entered, true, "continue fires with no funding precondition");

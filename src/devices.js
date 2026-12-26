@@ -58,7 +58,7 @@ export function setSoftwareDevice(mnemonic) {
 // one key. The trusted set is Chrome's profile on this machine (named and
 // accepted: test software, local profile). ensureSoftwareMnemonic
 // provisions once on first demand and returns the same words every session
-// after — the courier is the same key every session, no passphrase asked.
+// after — the funder is the same key every session, no passphrase asked.
 export const SOFTWARE_LOCAL_SECRET = "softwareMnemonicLocal";
 export async function ensureSoftwareMnemonic() {
   try {

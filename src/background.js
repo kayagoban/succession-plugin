@@ -966,7 +966,7 @@ async function handleRequest(method, params) {
     }
     case "succession_probe_device":
       // Live-fire probe (project word): one device:getAddress hop
-      // through offscreen onto the courier lane. Returns the device-named
+      // through offscreen onto the funder lane. Returns the device-named
       // address or the honest error. Diagnostic surface only.
       slog("[probe] device:getAddress requested");
       return DEVICE.getAddress("44'/60'/0'/0/0");

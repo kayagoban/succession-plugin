@@ -12,7 +12,7 @@ export const IFACE = new ethers.Interface([
 ]);
 
 // The SuccessionRegistry (SuccessionRegistry.sol:34) — createWallet is the
-// deployment call: the courier (standard-path account) pays and signs, the current signer
+// deployment call: the wallet funder (standard-path account) pays and signs, the current signer
 // signer-0 is the registered owner, the mined schedule rides alongside.
 export const REGISTRY_IFACE = new ethers.Interface([
   "function createWallet(address firstSigner, uint256 stipend, uint64 validityWindow, uint256 scheduleWidth, bytes32 scheduleRoot, uint64 maxHeightAhead) payable returns (address)",

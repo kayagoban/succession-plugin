@@ -1,11 +1,11 @@
-// pipelines.js — the plugin's signing pipelines: deploy (courier),
-// scrape, serial message, transact. The plugin's own orchestration; the
+// pipelines.js — the plugin's signing pipelines: deploy (the wallet
+// funder, scrape, serial message, transact. The plugin's own orchestration; the
 // protocol core lives in succession-library-js.
 // (Relocated out of succession_library.js,.)
 
 import { ethers } from "ethers";
 import {
-  COURIER_PATH, underfundCheck, estimateGasLimit, ceilingCheck, CEILING_REFUSAL,
+  underfundCheck, estimateGasLimit, ceilingCheck, CEILING_REFUSAL,
 } from "succession-library-js";
 import { makeProvider, fmtEth } from "./util.js";
 import { IFACE, REGISTRY_IFACE } from "./abi.js";
@@ -16,9 +16,11 @@ export async function deployWalletPending(opts, cfg, log, DEVICE) {
   const registry = cfg.REGISTRY;
   if (!registry) throw new Error("deployWalletPending: cfg.REGISTRY required");
 
-  // -- Stage 1: the courier names the account (it PAYS; cross-check path) --
-  const courier = await DEVICE.getAddress(COURIER_PATH);
-  log(`courier (${COURIER_PATH}): ${courier}`);
+  // -- Stage 1: the wallet funder names the account (it PAYS; cross-check
+  //    path). The standard Ethereum HDPath — the ordinary account, not a
+  //    serial lane; the literal is ecosystem furniture, not a dial.
+  const funder = await DEVICE.getAddress("44'/60'/0'/0/0");
+  log(`funder (44'/60'/0'/0/0): ${funder}`);
 
   // -- Stage 2: draft the createWallet transaction ------------------------
   const data = REGISTRY_IFACE.encodeFunctionData("createWallet", [
@@ -31,8 +33,8 @@ export async function deployWalletPending(opts, cfg, log, DEVICE) {
   ]);
   const value = opts.valueWei ?? opts.value ?? ethers.parseEther(String(opts.amountEth || "0"));
   const fee = await provider.getFeeData();
-  const nonce = await provider.getTransactionCount(courier);
-  const gasLimit = await estimateGasLimit(provider, { from: courier, to: registry, value, data }, log);
+  const nonce = await provider.getTransactionCount(funder);
+  const gasLimit = await estimateGasLimit(provider, { from: funder, to: registry, value, data }, log);
   const tx = ethers.Transaction.from({
     type: 2, chainId: cfg.CHAIN_ID, nonce, to: registry, value, data,
     gasLimit,
@@ -41,9 +43,9 @@ export async function deployWalletPending(opts, cfg, log, DEVICE) {
   });
   log(`draft: createWallet to ${registry}, value ${fmtEth(value)}, nonce ${nonce}, gas ${gasLimit}`);
 
-  // -- Stage 3: the device signs (courier path) ---------------------------
+  // -- Stage 3: the device signs (the funder's path) -----------------------
   log("the device is asking — review and approve on the device screen");
-  const sig = await DEVICE.signTransaction(COURIER_PATH, tx.unsignedSerialized.replace(/^0x/, ""));
+  const sig = await DEVICE.signTransaction("44'/60'/0'/0/0", tx.unsignedSerialized.replace(/^0x/, ""));
   log("device signed ✓");
 
   // -- Stage 4: stitch and broadcast ---------------------------------------

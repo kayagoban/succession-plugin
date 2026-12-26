@@ -38,9 +38,6 @@ npm run build     # builds the extension into dist/ — load unpacked from there
 2. Enable **Developer mode**
 3. **Load unpacked** → select the `dist/` directory
 
-`deploy_plugin.sh` builds and stages `dist/` to `/tmp/plugin-dist` if you
-prefer reloading from a fixed path.
-
 ## Run the test nets
 
 The repository carries its own test suite — the same nets that gated the

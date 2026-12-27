@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Succession Wallet (example)",
-  "version": "0.3.237",
+  "version": "0.3.238",
   "description": "Example EIP-1193 wallet for SuccessionWallet: the wallet contract is the account; every send is a succession.",
   "minimum_chrome_version": "116",
   "icons": {

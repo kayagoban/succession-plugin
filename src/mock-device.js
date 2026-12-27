@@ -1,43 +1,11 @@
-// Mock device — dev/test ONLY. Never imported by any shipped surface:
-// popup.js, background.js, confirm.html all use real WebUSB. This module
-// exists solely so harness.js can exercise the EXACT device pipeline
-// (signPending / succession_library.js) on localnet without hardware.
+// Mock device — 
 //
-// Architecture: the DEVICE adapter is
-// injected at every call site — the pipeline never imports WebUSB itself —
-// so the mock implements the same contract: { getAddress(path),
-// signTransaction(path, rawHexNoPrefix), signPersonalMessage(path, hex) }.
-//
-// Honesty guarantees:
-//  - Twin derivation: keys derive from the ceremony mnemonic at the SAME
-//  paths the pipeline asks for (44'/60'/235711'/<family>/<index>) — the
-//  "steal from yourself" law, byte-legitimate signatures, chain-real.
-//  - The mnemonic arrives at construction, held in memory only.
-//  - NO approve-on-screen step: the mock signs instantly. That is the one
-//  fidelity loss versus silicon, and it is stated, not hidden.
-//
-// THE CEREMONY MNEMONIC
-// eth, it's not the queen's diadem. even if someone reads it in a github
-// repo, so what? we will have long abandoned that key."). Hardcoded here
-// for the localnet mock only: testnet material, disposable by design,
-// abandoned per release by the family counter. The TREASURY key remains
-// env-only (current-era signer); blurring the two lines would be the
-// actual mistake.
 export const MOCK_MNEMONIC = "phrase add glad truly deposit slogan palace defy brief coin brush bargain call law drink jazz sun strategy harbor athlete buyer idea indicate above";
 
-// Signed into existence under the design that dev-only test tooling may
-// hold mnemonic access (it never ships; the build never bundles it —
-// only harness.js imports it).
 
 import { ethers, HDNodeWallet, Mnemonic, Signature, Transaction } from "ethers";
 
 export function makeMockDevice(mnemonic, onEvent) {
-  // Derivation receipt: fromMnemonic lands at depth 5
-  // (44'/60'/0'/0/0), so wallet paths must derive from the SEED. The
-  // seed-route derivation was verified byte-identical to the chain's
-  // crown for family-112 BEFORE this mock ever ran: index 0 ->
-  // 0x3fc6…cad7 == signer. Bug caught by the node-check, cured by
-  // receipt, per the build-then-verify law.
   const root = HDNodeWallet.fromSeed(Mnemonic.fromPhrase(mnemonic).computeSeed());
 
   const derive = (path) => root.derivePath(path.startsWith("m/") ? path : "m/" + path);

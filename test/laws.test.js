@@ -17,7 +17,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "fs";
+import { existsSync, readdirSync, readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 
@@ -86,4 +86,86 @@ test("L4: the dispatcher consults settleInterest first and returns", () => {
   assert.ok(guard > 0, "the settleInterest guard is missing from the dispatcher");
   const rooms = s.indexOf("if (msg?.kind && PAGE_HANDLERS[msg.kind])", guard);
   assert.ok(rooms > guard, "settleInterest must be checked BEFORE PAGE_HANDLERS, not after");
+});
+
+// W1 — MINED IS NOT DELIVERED (rotation-first era): the watched-tx receipt
+// path must read the cargo's verdict from the TransactionIsSuccess(bool)
+// outcome log — a mined receipt whose cargo failed is a FAILURE, not success.
+test("W1: checkWatchedTx reads the outcome log and fails closed on success=false", () => {
+  const s = readFileSync(join(srcDir, "background.js"), "utf8");
+  assert.ok(
+    s.includes("OUTCOME_TOPIC"),
+    "background.js must derive/use the TransactionIsSuccess(bool) outcome topic"
+  );
+  const fn = s.slice(s.indexOf("async function checkWatchedTx"), s.indexOf("async function checkWatchedTx") + 4000);
+  assert.ok(fn.includes("rc.logs"), "checkWatchedTx must scan rc.logs for the outcome log");
+  assert.ok(
+    /cargoOk === false/.test(fn),
+    "checkWatchedTx must branch on a false outcome (MINED with cargo FAILURE), not treat every receipt as success"
+  );
+});
+
+// W2 — ONE outcome, ONE sound: the SW's short-interval tx-watch is the sole
+// sounder (the first receipt check is seconds, not minutes). The included
+// screen displays the verdict but does not play it.
+test("W2: checkWatchedTx is the outcome sounder and there is no listener module", () => {
+  const s = readFileSync(join(srcDir, "background.js"), "utf8");
+  assert.ok(!s.includes("claimOutcomeSound"), "no outcome latch — one sounder only");
+  assert.ok(!s.includes("makeChainListener"), "no listener: the receipt's logs are the outcome path");
+  assert.ok(!existsSync(join(srcDir, "chain-listener.js")), "chain-listener.js must be gone");
+  const fn = s.slice(s.indexOf("async function checkWatchedTx"), s.indexOf("async function checkWatchedTx") + 4000);
+  assert.ok(fn.includes('audio.playSound("success")'), "success sound plays from the receipt path (cargoOk === true)");
+  assert.ok(fn.includes('audio.playSound("failure")'), "failure sound plays from the receipt path (cargoOk === false)");
+  assert.ok(!s.includes('"txWatchSettled"'), "no page-settle room: the SW watch is the only sounder");
+  const scr = readFileSync(join(srcDir, "screens.js"), "utf8");
+  const fn2 = scr.slice(scr.indexOf("export function renderTxIncuded"), scr.indexOf("export function renderTxIncuded") + 4000);
+  assert.ok(fn2.includes('ethers.id("TransactionIsSuccess(bool)")'), "the screen still displays the verdict from the outcome log");
+  assert.ok(!fn2.includes('"audio:playFanfare"'), "the page does not sound the verdict — the SW watch does");
+});
+
+// W3 — the single boolean event: the topics are derived from the FINAL
+// signature strings, never the retired ones.
+test("W3: the event topics are derived from the final signatures in background.js", () => {
+  const s = readFileSync(join(srcDir, "background.js"), "utf8");
+  assert.ok(s.includes('"SignerIsChanged()"'), "rotation signature must be SignerIsChanged()");
+  assert.ok(s.includes('"TransactionIsSuccess(bool)"'), "outcome signature must be TransactionIsSuccess(bool)");
+  assert.ok(!s.includes('"SignerIsSeated()"'), "the retired SignerIsSeated() signature must be gone");
+  assert.ok(!s.includes('"TransactionFailed('), "the retired TransactionFailed signature must be gone");
+});
+
+
+// W5 — THE PLUGIN'S OWN TX LOG: a sent tx whose receipt lands is appended to
+// the local log with the verdict from TransactionIsSuccess(bool), and the
+// details dig degrades honestly when the RPC has no trace namespace (Geth
+// without `debug` answers -32601).
+test("W5: tx log records the receipt's verdict; the dig degrades on a no-trace RPC", () => {
+  const s = readFileSync(join(srcDir, "background.js"), "utf8");
+  assert.ok(s.includes('TX_LOG: "txLog"') || s.includes("txLog"), "the log key exists");
+  const fn = s.slice(s.indexOf("async function checkWatchedTx"), s.indexOf("async function checkWatchedTx") + 6000);
+  assert.ok(fn.includes("txLogAppend("), "the receipt branch appends to the tx log");
+  assert.ok(fn.includes("verdict: cargoOk"), "the log entry carries the outcome-log verdict, not receipt.status");
+  const dig = s.slice(s.indexOf("async function txTraceDig"), s.indexOf("async function txTraceDig") + 3000);
+  assert.ok(dig.includes("debug_traceTransaction"), "the dig asks the node for the call trace");
+  assert.ok(dig.includes("available: false"), "no trace namespace → an honest 'unavailable' result");
+  assert.ok(s.includes('"txLog":'), "the txLog room exists for the page's list/dig verbs");
+  const scr = readFileSync(join(srcDir, "screens.js"), "utf8");
+  assert.ok(scr.includes("export async function renderTxLog"), "the balance page renders the log");
+  assert.ok(scr.includes("renderTxLog()"), "balanceData calls it");
+});
+
+// W6 — THE WATCH TIMING: the receipt is checked on a SHORT cadence both
+// before and after the first check (the trumpet follows the mint, not a
+// tick boundary), and the late-tx window waits for a 90s grace before it
+// rises (a tx is not "lost" at the first 5s miss).
+test("W6: watch cadence is short and the stuck window waits 90s", () => {
+  const c = readFileSync(join(srcDir, "config.js"), "utf8");
+  assert.match(c, /WATCH_AFTER_MS = 5 \* 1000/, "first receipt check: 5s");
+  assert.match(c, /WATCH_REARM_MS = 5 \* 1000/, "unmined re-check: 5s (not 30s)");
+  assert.match(c, /WATCH_STUCK_AFTER_MS = 90 \* 1000/, "stuck window grace: 90s");
+  const s = readFileSync(join(srcDir, "background.js"), "utf8");
+  const fn = s.slice(s.indexOf("async function checkWatchedTx"), s.indexOf("async function checkWatchedTx") + 8000);
+  const unmined = fn.slice(fn.indexOf("} else {"));
+  assert.ok(unmined.includes("WATCH_STUCK_AFTER_MS"), "the stuck window opens only after the grace");
+  const before = unmined.slice(0, unmined.indexOf("WATCH_STUCK_AFTER_MS"));
+  assert.ok(!before.includes("openTxStuckWindow"), "no stuck window before the grace");
 });

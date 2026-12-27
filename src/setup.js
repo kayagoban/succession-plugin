@@ -665,16 +665,6 @@ async function start() {
   if (new URLSearchParams(location.search).has("reset")) {
     await chrome.storage.local.remove(["serialKeystore", "currentWallet"]);
     await chrome.storage.session.clear();
-    // THE RESURRECTION BUG (the stale-estimate bug): a bare
-    // session.clear is NOT enough — the current signer listener re-seeds session
-    // state from its own CROWN_CURSOR on the next block tick, resurrecting
-    // the dead wallet's schedule (
-    // OLD funder/root and reverted). The reset must demobilize every
-    // writer BEFORE clearing: the current signer alarm stopped, the cursor nulled
-    // (a null cursor re-syncs from the live head, not from memory).
-    try { await chrome.alarms.clear(ALARMS.CROWN); } catch {}
-    await chrome.storage.session.set({ [SK.CROWN_CURSOR]: null });
-    await chrome.storage.session.clear();
     history.replaceState(null, "", location.pathname); // strip ?reset=1
   }
   const ctx = await readCtx();

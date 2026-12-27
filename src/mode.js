@@ -6,16 +6,13 @@
 // popup-tab, harness) imports its chain constants from HERE — never
 // redeclares them.
 //
-// The Sepolia constants are the vault-era instance values (same spellings
-// as script/private_constants.py — piped from master by the alignment sweep).
-//
-const SEPOLIA = {
-  RPC: "http://192.168.1.151:8546",
-  CHAIN_ID: 11155111,
-  WALLET: "0xD4E5425c755293bfa772D9E1Aa797BB34ed54E36",
-  REGISTRY: "0x4E065128198b010817F30152B4627256B7c0646d",
-  FAMILY: "44'/60'/235711'/0/",
-};
+// The Sepolia values are GENERATED — one source of truth per value:
+// script/private_constants.py → gen_constants_js.py → ./constants.gen.js.
+// mode.js restates nothing: it re-exports what the generator wrote, so a
+// family flip is a regen, never a hand edit in two files.
+import { RPC, CHAIN_ID, WALLET, REGISTRY, FAMILY } from "./constants.gen.js";
+
+const SEPOLIA = { RPC, CHAIN_ID, WALLET, REGISTRY, FAMILY };
 
 // Localnet oracle: the SuccessionRegistry IS the SerialRootBuilder
 // 
@@ -44,7 +41,6 @@ export async function setRpc(url) {
   try { await chrome.storage.local.set({ [SEPOLIA_SETUP_KEY]: url }); }
   catch { /* memory-only (tests/net) */ }
 }
-export const { RPC, CHAIN_ID, WALLET, FAMILY } = CHAIN;
 
 // ---- the user's CURRENT WALLET -------------------------------------
 // The address of record for the wallet the user DEPLOYED. The built-in WALLET
@@ -75,7 +71,6 @@ export async function clearCurrentWallet() {
   try { await chrome.storage.local.remove(CURRENT_WALLET_KEY); }
   catch { /* memory-only (tests/net) */ }
 }
-// REGISTRY follows the CHAIN: one registry per chain, from HERE.
-// The registry IS the fold oracle : one address, one name —
-// ORACLE was retired; call sites speak REGISTRY.
-export const REGISTRY = CHAIN.REGISTRY;
+// REGISTRY follows the CHAIN: the value is the generated constant,
+// re-exported above. ORACLE was retired; call sites speak REGISTRY.
+export { RPC, CHAIN_ID, WALLET, REGISTRY, FAMILY };

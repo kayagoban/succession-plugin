@@ -7,11 +7,11 @@ setMins(Number(q.get("mins") || 0));
 // events, not receipts. The background's point query ran before opening;
 // this line only reflects it honestly.
 const witness = document.getElementById("witness");
-if (q.get("crowned") === "1") {
-  witness.textContent = "Chain truth: this tx DID carry RegnantCrowned — the crown has passed; the clearing tx below is unnecessary and will do nothing.";
+if (q.get("rotated") === "1" || q.get("crowned") === "1") {
+  witness.textContent = "Chain truth: this tx DID carry SignerIsChanged — the signer has passed; the clearing tx below is unnecessary and will do nothing.";
   witness.style.color = "#a5d6a7";
 } else {
-  witness.textContent = "Chain truth: no RegnantCrowned carried by this transaction — the crown has NOT passed.";
+  witness.textContent = "Chain truth: no SignerIsChanged carried by this transaction — the signer has NOT passed.";
   witness.style.color = "#ff8a80";
 }
 chrome.runtime.onMessage.addListener((msg) => {

@@ -855,14 +855,23 @@ export function renderTxIncuded(onNext, opts = {}) {
       const rc = await provider.getTransactionReceipt(hash);
       if (rc) {
         const ok = rc.status === 1 || rc.status === "0x1";
+        // THE VERDICT is the outcome log (TransactionIsSuccess(bool)), the
+        // same word background.js reads from the receipt: a mined tx whose
+        // cargo failed is a FAILURE even though the rotation succeeded.
+        // Rotation-first: rc.status records the rotation, not the delivery.
+        const outcomeLog = (rc.logs || []).find((lg) =>
+          (lg.topics?.[0] || "").toLowerCase() ===
+          ethers.id("TransactionIsSuccess(bool)").toLowerCase());
+        const cargoOk = outcomeLog ? BigInt(outcomeLog.data || "0x0") !== 0n : null;
+        const verdict = cargoOk === null ? ok : cargoOk;
         const block = typeof rc.blockNumber === "number" ? rc.blockNumber : parseInt(rc.blockNumber, 16);
-        marker.textContent = "included — block " + block + " · " + (ok ? "success" : "FAILED");
-        marker.style.color = ok ? "#4caf50" : "#d73a49";
+        marker.textContent = "included — block " + block + " · " + (verdict ? "success" : "FAILED");
+        marker.style.color = verdict ? "#4caf50" : "#d73a49";
         const note = $("txiNote");
-        if (note) note.textContent = ok
+        if (note) note.textContent = verdict
           ? "The transaction is mined and the chain accepted it (block " + block + ")."
           : "The transaction is mined but the chain REJECTED it (block " + block + ").";
-        trace("txIncuded.mined", { block, ok });
+        trace("txIncuded.mined", { block, ok, cargoOk });
         return true; // receipt landed — stop
       } else if (ticks === 1) {
         marker.textContent = "pending — still in the mempool…";
@@ -985,6 +994,90 @@ function pendingRoom(msg) {
   });
 }
 
+function txLogRoom(msg) {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage({ kind: "txLog", ...msg }, (res) => {
+      if (chrome.runtime.lastError) return resolve({ error: { message: chrome.runtime.lastError.message } });
+      resolve(res || {});
+    });
+  });
+}
+
+// RECENT TRANSACTIONS — the plugin's own sent-tx log (txLog in the worker).
+// Success rows are one line; a FAILED row can be opened to ask the node for
+// the inner-call failure (the trace dig — what Etherscan doesn't show for
+// this wallet class). A node with no trace namespace answers honestly.
+// The open details (the digs) SURVIVE the balance page's 6s poll: the poll
+// rebuilds #txLog wholesale (renderTxLog), so the dig result is cached by
+// hash and re-shown on every rebuild — the details do not collapse.
+const _txDig = new Map(); // hash → { open: bool, html: string }
+
+export async function renderTxLog() {
+  const box = $("txLog");
+  if (!box) return;
+  const res = await txLogRoom({ verb: "list" });
+  const error = res?.error;
+  const list = res?.list || res?.result?.list || [];
+  box.innerHTML = "";
+  if (error) {
+    box.innerHTML = `<div style="color:#888;font-size:12px;">tx log unavailable: ${error.message || ""}</div>`;
+    return;
+  }
+  if (!list.length) {
+    box.innerHTML = `<div style="color:#888;font-size:12px;">no transactions sent from this plugin yet</div>`;
+    return;
+  }
+  for (const e of list) {
+    const row = document.createElement("div");
+    row.style.cssText = "border:1px solid #2a2440;border-radius:6px;padding:6px 8px;margin:6px 0;font-size:12px;";
+    const when = new Date(e.at).toLocaleString();
+    const verdict = e.verdict === true ? `<span style="color:#4caf50;">success</span>`
+      : e.verdict === false ? `<span style="color:#d73a49;">FAILED</span>`
+      : `<span style="color:#e67e22;">reverted before cargo</span>`;
+    const what = e.to ? `to ${String(e.to).slice(0, 10)}…` : "(no target recorded)";
+    row.innerHTML = `<div style="display:flex;justify-content:space-between;gap:8px;">
+        <span style="color:#fff;">${what} — ${verdict}</span>
+        <span style="color:#888;flex:none;">block ${e.block ?? "?"}</span>
+      </div>
+      <div style="color:#888;">${e.hash.slice(0, 18)}… · ${when}${e.gasUsed ? " · gas " + e.gasUsed : ""}</div>`;
+    if (e.verdict === false || e.verdict === null) {
+      const det = document.createElement("button");
+      det.textContent = "details";
+      det.style.cssText = "margin-top:6px;background:#333;color:#9a8fd8;border:0;border-radius:4px;padding:4px 10px;font-size:12px;cursor:pointer;";
+      const out = document.createElement("div");
+      out.style.cssText = "color:#aaa;margin-top:6px;white-space:pre-wrap;font-size:11px;padding-left:14px;";
+      const remembered = _txDig.get(e.hash);
+      if (remembered?.html) out.textContent = remembered.html;
+      const show = (html) => { _txDig.set(e.hash, { open: true, html }); out.textContent = html; };
+      det.onclick = async () => {
+        const cur = _txDig.get(e.hash);
+        if (cur?.open) { _txDig.set(e.hash, { open: false, html: "" }); out.textContent = ""; return; }
+        det.disabled = true; det.textContent = "digging…";
+        const { result: d, error: err } = await txLogRoom({ verb: "dig", hash: e.hash });
+        det.disabled = false; det.textContent = "details";
+        if (err) { show("dig failed: " + (err.message || "")); return; }
+        if (d?.notFailed) { show("this tx did not fail"); return; }
+        if (!d?.available) {
+          show(d?.pruned
+            ? "cause not available: the node has pruned this tx's historical state (only recent blocks are traceable)."
+            : "cause not available: the RPC node exposes no trace API (debug_traceTransaction / trace_transaction).");
+          return;
+        }
+        if (d.error) {
+          show("inner call failed: " + d.error
+            + (d.revertData ? "\nrevert data: " + String(d.revertData).slice(0, 200) : "")
+            + (d.gasUsed ? "\ninner gas used: " + (() => { try { return BigInt(d.gasUsed).toString(); } catch { return d.gasUsed; } })() : ""));
+        } else {
+          show("trace available, but no failing frame was found.");
+        }
+      };
+      row.appendChild(det);
+      row.appendChild(out);
+    }
+    box.appendChild(row);
+  }
+}
+
 export async function renderPendingIntents() {
   const box = $("pendingIntents");
   if (!box) return;
@@ -1056,7 +1149,10 @@ function ensureBalanceScaffold(lane) {
     <div id="sendSlot"></div>
     <hr style="border:0;border-top:1px solid #2a2440;margin:12px 0;">
     <div style="font-weight:bold;font-size:16px;margin-bottom:6px;">Pending signing requests</div>
-    <div id="pendingIntents"></div>`;
+    <div id="pendingIntents"></div>
+    <hr style="border:0;border-top:1px solid #2a2440;margin:12px 0;">
+    <div style="font-weight:bold;font-size:16px;margin-bottom:6px;">Recent transactions</div>
+    <div id="txLog"></div>`;
   // WALLET WATERMARK — the chain's own name across the page (shared helper).
   attachWatermark();
 
@@ -1307,7 +1403,11 @@ async function tokenRows(myWallet) {
   }
   const results = await Promise.all(TOKENS.map((t) =>
     provider.call({ to: t.addr, data })
-      .then((r) => { const bal = BigInt(r); return bal > 0n ? fmtToken(bal, t.decimals) + " " + t.sym : null; })
+      .then((r) => {
+        if (!r || r === "0x") return null; // no code on this chain: not deployed here
+        const bal = BigInt(r);
+        return bal > 0n ? fmtToken(bal, t.decimals) + " " + t.sym : null;
+      })
       .catch((e) => { obslog("popup", "tokenRead", { sym: t.sym, err: String(e?.message || e) }); return null; })));
   TOKENS.forEach((t, i) => {
     const el = _tokens.rows[t.sym];
@@ -1334,6 +1434,7 @@ async function balanceData(lane) {
     return;
   }
   renderPendingIntents(); // pending list: fire-and-forget, own room (feature 1)
+  renderTxLog();          // the plugin's own sent-tx log (fire-and-forget, own room)
   // Read the balance directly from the chain — a direct RPC names the true
   // failure in its own message.
   try {

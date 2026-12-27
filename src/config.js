@@ -14,17 +14,28 @@
 export const ALARMS = {
   TX_WATCH: "tx-watch",
   UNDERFUNDED: "underfunded-check",
-  CROWN: "crown-listener", // formerly crown-listener.js:40
 };
 
-// THE STAGING FUSE
-// Staging (sepolia)"). The localnet 45s term is dead with TEST_MODE; Sepolia
-// staging gets the patient 300s production fuse. One value, no switch point.
-export const WATCH_AFTER_MS = 300 * 1000; // Sepolia staging: patience
+// THE RECEIPT CHECK FUSE — the FIRST check is short: the chain usually
+// speaks within one block, so the verdict is reported in seconds, not minutes
+// (a 300s first check made the ear wait for an alarm that the page used to
+// beat). After the first check the cadence is WATCH_REARM_MS.
+export const WATCH_AFTER_MS = 5 * 1000; // first receipt check: seconds, not minutes
 
-export const WATCH_REARM_MS = 30 * 1000;      // unmined re-check cadence (formerly:530)
+// THE UNMINED CADENCE — short too, so the trumpet follows the mint instead
+// of a 30s tick. A tx mined at 24s must be heard at 25s, not at the next
+// 30s boundary (the 0xba67… send: armed 00:45:48, mined ~00:46:24, heard
+// 00:46:53 — 29s late, the re-arm cadence's fault).
+export const WATCH_REARM_MS = 5 * 1000;       // unmined re-check cadence: seconds
+
+// THE STUCK-WINDOW GRACE — a tx is not "late" before it had time to land:
+// a window opened on the first unmined check (5s after broadcast) was
+// alarming the user about a tx that was simply in the next block. Give the
+// tx 90s before the alert rises; until then the check is silent (no badge,
+// no popup) and short cadence.
+export const WATCH_STUCK_AFTER_MS = 90 * 1000;
+
 export const UNDERFUNDED_PERIOD_MIN = 30;     // formerly:660
-export const CROWN_POLL_PERIOD_MIN = 0.5;     // formerly crown-listener.js:41
 
 // ---- window geometry (formerly background.js:172/225,:557) ----
 export const GEOM = {
@@ -64,9 +75,8 @@ export const SK = {
   WATCHED_PAYLOAD: "watchedPayload",
   WATCHING_TX: "watchingTx",
   WATCHING_SINCE: "watchingSince",
-  CROWN_CURSOR: "crownCursor",
-  SUPERSEDED_LATCH: "supersededLatch", // failure SFX one-shot per stuck tx
-                                       //  noise only when the chain speaks — see background.js)
+  CARGO_FAILURE: "cargoFailure", // last cargo failure: { txHash, to?, at } — one-shot, cleared on the next successful rotation
+  TX_LOG: "txLog",               // the plugin's own sent-tx log (local, capped): [{hash, block, at, ok, to?, value?, data?}]
   PENDING_INTENTS: "pendingIntents",   // abandoned signing requests (feature 1): the
                                        // confirm window died without a decision (timeout, closed
                                        // window, unlock refusal). Session array, capped; the

@@ -12,10 +12,15 @@ import { signPending } from "./pipelines.js";
 import { IFACE as PIPE_IFACE } from "./abi.js";
 import { readKingdom } from "./chain.js";
 import { stringifyErr } from "./util.js";
-import { makeCrownListener, CROWN_ALARM, REGNANT_CROWNED_TOPIC } from "./crown-listener.js";
-import { ALARMS, WATCH_AFTER_MS, WATCH_REARM_MS, UNDERFUNDED_PERIOD_MIN, GEOM, SK, anchoredRight } from "./config.js";
+import { ALARMS, WATCH_AFTER_MS, WATCH_REARM_MS, WATCH_STUCK_AFTER_MS, UNDERFUNDED_PERIOD_MIN, GEOM, SK, anchoredRight } from "./config.js";
 import { makeAudio } from "./audio.js";
 import { door, roomDoor, appendLine } from "./obs.js";
+
+// Event topics, derived at load from the signature strings (BOGEYS: never
+// hand-typed — a topic is a regenerated value). The two events transact
+// emits: the rotation, and the cargo verdict.
+const ROTATION_TOPIC = ethers.keccak256(ethers.toUtf8Bytes("SignerIsChanged()"));
+const OUTCOME_TOPIC = ethers.keccak256(ethers.toUtf8Bytes("TransactionIsSuccess(bool)"));
 
 // Device selection in the plugin (GUI): the real Ledger through the offscreen
 // hop, or the unlocked software wallet (effectiveDevice lives in devices.js).
@@ -1047,16 +1052,16 @@ const WATCH_ALARM = ALARMS.TX_WATCH;
 // cross-check route through this shape. Receipt-language is retired: the
 // question that matters is never "did a receipt land" but "did the current signer
 // pass."
-async function txCarriedCoronation(hash) {
+async function txCarriedRotation(hash) {
   try {
     const logs = await provider.send("eth_getLogs", [{
       fromBlock: "0x0", toBlock: "latest",
       address: await resolveWallet(),
-      topics: [REGNANT_CROWNED_TOPIC],
+      topics: [ROTATION_TOPIC],
     }]);
     return logs.some((lg) => (lg.transactionHash || "").toLowerCase() === hash.toLowerCase());
   } catch (e) {
-    console.error("[signer-listener] point query failed:", e?.message || String(e));
+    console.error("[tx-watch] point query failed:", e?.message || String(e));
     return false; // unknown is not witnessed — the warning errs loud
   }
 }
@@ -1092,13 +1097,72 @@ async function disarmWatch() {
 
 async function watchTxMined(hash) {
   try { await chrome.alarms.clear(WATCH_ALARM); } catch {}
-  // Fuse value lives in config.js — Sepolia staging fuse
-  // : 300s for Sepolia; the localnet 45s term is dead with TEST_MODE).
+  // Fuse value lives in config.js — the FIRST check is short (seconds): the
+  // chain speaks within a block or two and the verdict is reported promptly.
   // The raw values live THERE: config.js stays a flat constant table.
   const fuseMs = WATCH_AFTER_MS;
   await chrome.alarms.create(WATCH_ALARM, { when: Date.now() + fuseMs });
   console.log(`[tx-watch] armed: ${hash} — receipt check in ${fuseMs/1000}s`);
   await chrome.storage.session.set({ [SK.WATCHING_TX]: hash, [SK.WATCHING_SINCE]: Date.now() }).catch?.(() => {});
+}
+
+// ---------- the plugin's own sent-tx log (local, TBX-OLD style) ----------
+// A short durable ring of the transactions THIS PLUGIN SENT (watched via
+// afterBroadcast → watchTxMined), appended when the receipt lands. Each
+// entry: hash, block, time, cargo verdict from TransactionIsSuccess(bool),
+// and what the user asked for (to/value/data from the watched payload
+// snapshot). The verdict is the chain's own word; the WHY (out of gas vs
+// revert) is fetched on demand by the details view (see the txLog room).
+const TX_LOG_CAP = 25;
+async function txLogAppend(entry) {
+  const { [SK.TX_LOG]: cur } = await chrome.storage.local.get([SK.TX_LOG]);
+  const list = Array.isArray(cur) ? cur : [];
+  list.unshift(entry);
+  while (list.length > TX_LOG_CAP) list.pop();
+  await chrome.storage.local.set({ [SK.TX_LOG]: list });
+}
+
+// Ask the node for the inner-call failure of a FAILED cargo tx. The trace
+// API is namespace-gated (Geth needs --http.api …,debug; many RPCs never
+// serve it), so the answer is a small discriminated result: { available:
+// false } when the node has no trace API, or { available: true, error,
+// revertData, gasUsed } when it does.
+async function txTraceDig(hash) {
+  const p = await providerReady();
+  for (const [method, params] of [
+    ["debug_traceTransaction", [hash, { tracer: "callTracer" }]],
+    ["trace_transaction", [hash]],
+  ]) {
+    try {
+      const res = await p.send(method, params);
+      // callTracer: find the deepest frame that errored (the cargo call).
+      if (method === "debug_traceTransaction" && res) {
+        const walk = (f) => {
+          if (!f) return null;
+          for (const c of f.calls || []) {
+            const deep = walk(c);
+            if (deep) return deep;
+          }
+          return f.error ? { error: f.error, revertData: f.revertReason || f.output || null, gasUsed: f.gasUsed || null } : null;
+        };
+        const hit = walk(res);
+        return { available: true, ...(hit || { error: null, revertData: null, gasUsed: null }) };
+      }
+      return { available: true, error: null, revertData: null, gasUsed: null };
+    } catch (e) {
+      const msg = String(e?.message || e || "");
+      if (!/does not exist|not available|-32601|method not found/i.test(msg)) {
+        // A node that HAS debug but has pruned the old state (path scheme,
+        // default 128-block diff layer) answers "state not available:
+        // historical state 0x…". The API exists; this tx is just too old.
+        if (/state not available|historical state/i.test(msg)) {
+          return { available: false, pruned: true, detail: msg };
+        }
+        return { available: true, error: msg, revertData: null, gasUsed: null };
+      }
+    }
+  }
+  return { available: false };
 }
 
 async function checkWatchedTx() {
@@ -1107,6 +1171,44 @@ async function checkWatchedTx() {
   try {
     const rc = await provider.getTransactionReceipt(hash);
     if (rc) {
+      // MINED is not DELIVERED: under rotation-first, receipt.status records
+      // the ROTATION; the cargo's fate rides the TransactionIsSuccess(bool)
+      // outcome log (exactly one per transact that reaches the cargo call).
+      // A mined receipt with success=false is a cargo failure, not a success.
+      const outcomeLog = (rc.logs || []).find((lg) =>
+        (lg.topics?.[0] || "").toLowerCase() === OUTCOME_TOPIC.toLowerCase());
+      const cargoOk = outcomeLog ? BigInt(outcomeLog.data || "0x0") !== 0n : null;
+      // The log entry: verdict from the outcome log, what-was-asked from the
+      // watched payload snapshot (to/value/data when the send carried one).
+      const { [SK.WATCHED_PAYLOAD]: wp } = await chrome.storage.session.get([SK.WATCHED_PAYLOAD]);
+      const logEntry = {
+        hash,
+        block: typeof rc.blockNumber === "number" ? rc.blockNumber : parseInt(rc.blockNumber, 16),
+        at: Date.now(),
+        ok: cargoOk === true,
+        verdict: cargoOk, // null = mined without an outcome log (reverted before the cargo call)
+        gasUsed: rc.gasUsed != null ? String(rc.gasUsed) : null,
+        to: wp?.to ?? null,
+        value: wp?.value ?? null,
+        data: wp?.data ?? null,
+      };
+      if (cargoOk === false) {
+        console.log(`[tx-watch] MINED with cargo FAILURE: ${hash} (block ${rc.blockNumber})`);
+        await txLogAppend(logEntry).catch((e) => console.error("[tx-log] append failed:", e?.message || e));
+        await chrome.storage.session.remove([SK.WATCHING_TX, SK.WATCHING_SINCE]);
+        await chrome.alarms.clear(WATCH_ALARM);
+        await chrome.action.setBadgeText({ text: "!" });
+        await chrome.action.setBadgeBackgroundColor({ color: "#d73a49" });
+        closeTxStuckWindows();
+        await audio.playSound("failure");
+        await checkUnderfunded();
+        return;
+      }
+      // Success is the verdict's own word: TransactionIsSuccess(true) in the
+      // receipt's logs. A mined receipt without an outcome log is a tx that
+      // reverted before the cargo call (e.g. NotAllowedSigner) — not delivery.
+      if (cargoOk === true) await audio.playSound("success");
+      await txLogAppend(logEntry).catch((e) => console.error("[tx-log] append failed:", e?.message || e));
       console.log(`[tx-watch] MINED: ${hash} (block ${rc.blockNumber})`);
       await chrome.storage.session.remove([SK.WATCHING_TX, SK.WATCHING_SINCE]);
       await chrome.alarms.clear(WATCH_ALARM);
@@ -1114,16 +1216,19 @@ async function checkWatchedTx() {
       closeTxStuckWindows();
       await checkUnderfunded(); // balance changed — refresh the warning state
     } else {
-      // Still unmined: PERSISTENT red-! badge, countdown popup, hash carried.
-      // SILENT: the fuse is a courtesy, not an
-      // alarm — absence has no event, so no sound. Noise only when the chain
-      // speaks (SignerIsSeated), once, witnessed, final. The popup keeps
-      // updating on every re-arm; the ear is never re-punished.
-      const mins = Math.floor((Date.now() - (watchingSince || Date.now())) / 60000);
-      console.log(`[tx-watch] UNMINED ${mins} min: ${hash}`);
-      await chrome.action.setBadgeText({ text: "!" });
-      await chrome.action.setBadgeBackgroundColor({ color: "#d73a49" });
-      openTxStuckWindow(hash, mins, await txCarriedCoronation(hash));
+      // Still unmined. THE GRACE: before WATCH_STUCK_AFTER_MS the tx is
+      // simply "not yet in a block" — check again shortly, no badge, no
+      // popup. Only after the grace does the PERSISTENT red-! badge and the
+      // late-tx window rise; the alarm stays short either way so the
+      // trumpet follows the mint instead of a tick boundary.
+      const ageMs = Date.now() - (watchingSince || Date.now());
+      const mins = Math.floor(ageMs / 60000);
+      console.log(`[tx-watch] UNMINED ${Math.round(ageMs / 1000)}s: ${hash}`);
+      if (ageMs >= WATCH_STUCK_AFTER_MS) {
+        await chrome.action.setBadgeText({ text: "!" });
+        await chrome.action.setBadgeBackgroundColor({ color: "#d73a49" });
+        openTxStuckWindow(hash, mins, await txCarriedRotation(hash));
+      }
       // re-arm; each alarm re-opens/updates the popup with a fresh count
       await chrome.alarms.create(WATCH_ALARM, { when: Date.now() + WATCH_REARM_MS });
     }
@@ -1138,7 +1243,7 @@ async function checkWatchedTx() {
 // BEHIND the stuck one). Re-signing costs a device gesture by design.
 async function openTxStuckWindow(hash, mins, rotationWitnessed) {
   try {
-    // NO sound here. The failure trumpet has MOVED to the onCoronation hook
+    // NO sound here. The failure trumpet has MOVED to the onRotation hook
     // (north-star design, project approval): the chain's own event —
     // not a timer, not a receipt-absence guess — decides when a tx has lost,
     // and it sounds ONCE. This function now opens/updates the popup only.
@@ -1151,7 +1256,7 @@ async function openTxStuckWindow(hash, mins, rotationWitnessed) {
     }
     chrome.windows.create({
       url: "txstuck.html?hash=" + encodeURIComponent(hash) + "&mins=" + mins +
-           "&seated=" + (rotationWitnessed === true ? "1" : "0"),
+           "&rotated=" + (rotationWitnessed === true ? "1" : "0"),
       type: "popup", ...GEOM.TX_STUCK, ...(await anchoredRight(GEOM.TX_STUCK.width)),
     });
   } catch (e) { console.error("[tx-stuck] window open failed:", e?.message || String(e)); }
@@ -1229,7 +1334,6 @@ async function clearStuckTx() {
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === WATCH_ALARM) checkWatchedTx();
   if (alarm.name === UNDERFUNDED_ALARM) checkUnderfunded();
-  if (alarm.name === CROWN_ALARM) crownListener.poll();
 });
 
 // ICON CLICK -> THE SETUP TAB: clicking the
@@ -1252,63 +1356,12 @@ chrome.action.onClicked.addListener(async (tab) => {
   await chrome.tabs.create({ url: "setup.html", active: true });
 });
 
-// signer listener (event listener): hears SignerIsSeated from the
-// chain — cures the externally-cleared-jam blind spot (watcher stands down
-// on chain truth, not just its own button) and witnesses every rotation
-// into the log. The fanfare (bundled, on event,
-// mounts on this same listener when it ships.
 // THE SOUND SUBSYSTEM (milestone extraction): one door for every sound.
 // ensureOffscreen is injected — audio.js owns no chrome lifecycle.
+// The only two sounds are the cargo verdict's, played from the receipt
+// path (checkWatchedTx) — TransactionIsSuccess(true) -> success, (false)
+// -> failure. Nothing else sounds.
 const audio = makeAudio({ ensureOffscreen, log: (line) => console.log(line) });
-
-const crownListener = makeCrownListener({
-  log: (line) => console.log(line), // routed through swlog via console shim
-  onCoronation: async ({ txHash, matched }) => {
-    // Sound follows the chain's voice, not a timer (north-star design,
-    // project approval). SignerIsSeated is the resolution bell for
-    // the whole stuck-tx lifecycle; WHO cleared a jam is not in the fact and
-    // must not be in the sound. matched = the watched tx ITSELF carried this
-    // rotation. A rotation arriving while a DIFFERENT tx is watched means
-    // the watched tx was superseded — chain-testified failure. Either way the
-    // latch clears: the situation has ENDED, and the next stuck tx deserves
-    // its own first sound.
-    // Humans and repeated warnings: a warning repeated is obscene; noise only
-    // when the chain speaks — once, witnessed, final.
-    try {
-      // The failure sound requires an ARMED WATCH
-      // "while a watch is armed"). A rotation with nothing watched is an
-      // ordinary succession — witnessed, silent, no failure semantics. The
-      // matched flag alone conflates "watched tx lost" with "no tx watched";
-      // the armed-watch check separates them.
-      const { watchingTx } = await chrome.storage.session.get(SK.WATCHING_TX);
-      const latched = (await chrome.storage.session.get(SK.SUPERSEDED_LATCH))[SK.SUPERSEDED_LATCH];
-      if (matched) {
-        console.log("[signer-listener] fanfare requested");
-        await audio.playSound("success");
-      } else if (!watchingTx) {
-        console.log("[signer-listener] rotation logged — no watch armed, silent");
-      } else if (latched) {
-        console.log("[signer-listener] rotation superseded the watched tx — failure sounded already, staying silent");
-      } else {
-        console.log("[signer-listener] watched tx superseded by rotation — failure sounded, once");
-        await chrome.storage.session.set({ [SK.SUPERSEDED_LATCH]: true });
-        await audio.playSound("failure");
-      }
-      await chrome.storage.session.remove([SK.SUPERSEDED_LATCH]);
-      if (!matched) {
-        // Stand the watch down: the situation is resolved (the tx lost), the
-        // badge should reflect reality, the popup closes with the fact.
-        await chrome.storage.session.remove([SK.WATCHING_TX, SK.WATCHING_SINCE]);
-        await chrome.alarms.clear(ALARMS.TX_WATCH).catch?.(() => {});
-        await chrome.action.setBadgeText({ text: "" }).catch?.(() => {});
-      }
-    } catch (e) {
-      console.log(`[signer-listener] sound/latch handling failed (non-fatal): ${e?.message || String(e)}`);
-    }
-  },
-});
-crownListener.ensureAlarm();
-crownListener.poll().catch?.(() => {}); // worker-wake poll: session-state cursor resumes the sweep
 
 // Re-check on worker wake: a fresh session inherits the watch state.
 checkWatchedTx().catch?.(() => {});
@@ -1398,6 +1451,31 @@ const PAGE_HANDLERS = {
   // rides the SAME confirmWithUser (same window, same sign pipeline, same
   // watch arming — no bypass). Replay resolves the parked item first so a
   // dying replay doesn't double-park it.
+  // ---------- the plugin's own sent-tx log: list + on-demand trace dig ----
+  // list: the local ring (newest first). dig: for a FAILED entry, ask the
+  // node for the inner-call failure (debug/trace namespace); a node without
+  // it answers { available: false } and the page says so honestly.
+  "txLog": (msg, sender, sendResponse) => {
+    (async () => {
+      if ((msg.verb || "list") === "list") {
+        const { [SK.TX_LOG]: list } = await chrome.storage.local.get([SK.TX_LOG]);
+        return { list: Array.isArray(list) ? list : [] };
+      }
+      if (msg.verb === "dig") {
+        const hash = String(msg.hash || "");
+        if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) return { error: { message: "bad hash" } };
+        const { [SK.TX_LOG]: list } = await chrome.storage.local.get([SK.TX_LOG]);
+        const e = (Array.isArray(list) ? list : []).find((x) => x.hash === hash);
+        if (!e) return { error: { message: "not in the tx log" } };
+        if (e.ok) return { result: { notFailed: true } };
+        return { result: await txTraceDig(hash) };
+      }
+      return { error: { message: "txLog: unknown verb " + msg.verb } };
+    })()
+      .then((r) => sendResponse(r))
+      .catch((e) => sendResponse({ error: { message: e?.message || String(e) } }));
+    return true;
+  },
   "pendingIntents": (msg, sender, sendResponse) => {
     (async () => {
       const verb = msg.verb || "list";

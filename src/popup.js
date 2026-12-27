@@ -343,7 +343,8 @@ function confirmMode(pc) {
           warn.className = "row";
           warn.style.cssText = "border:1px solid #d73a49;border-radius:6px;padding:6px 8px;margin-top:6px;background:#2d1216;color:#ffb3ba;font-size:11px;";
           warn.innerHTML = `<span>\u26A0 Your wallet is low on ether</span>
-            <div style="grid-column:1/-1;margin-top:4px;">Fund it now to avoid needing to rehabilitate your wallet.</div>`;
+            <div style="grid-column:1/-1;margin-top:4px;">Fund it now to avoid needing to rehabilitate your wallet.</div>
+            <div style="grid-column:1/-1;margin-top:4px;">Spends leave the stipend with the next key; a spend larger than the balance minus the stipend <b>will not deliver</b> and the funds stay in the wallet.</div>`;
           document.querySelector(".btns").before(warn);
         }
       } catch (e) {

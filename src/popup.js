@@ -500,7 +500,7 @@ async function doSerialSign(pc) {
   //  mnemonic → firstSigner → Registry.walletOf → wallet (must equal the
   //  wallet of record — the chain itself performs the ownership check)
   //  → the wallet's deployHeight (the contract's immutable)
-  //  → the mined schedule's peaks from session (THE ONLY MEMORY).
+  //  → the mined schedule (stemXpub/width/root) from session.
   // A browser restart loses session — the refusal says re-mine, loudly.
   const DEVICE = await effectiveDevice(CHAIN_ID);
   const mnemonic = (await chrome.storage.session.get(["softwareMnemonic"])).softwareMnemonic
@@ -522,49 +522,47 @@ async function doSerialSign(pc) {
   const deployHeight = Number(BigInt(await p.call({ to: stored, data: bhData })));
 
   // THE ONLY MEMORY, THREE COPIES, ONE WRITER: local working copy (mine-
-  // authored, graft-promoted), the write-once shadow (origin — read ONLY
-  // when the working copy fails its anchor check), session mirror. The
-  // anchor check (peakBagging(width,peaks) == live serialRoot) is the
-  // validator: no copy can produce a live-looking lie; an unsound pair
-  // refuses and demands a re-mine.
+  // authored), the write-once shadow (origin — read ONLY when the working
+  // copy fails its anchor check), session mirror. The anchor check
+  // (root == live serialRoot) is the validator: no copy can produce a
+  // live-looking lie; an unsound pair refuses and demands a re-mine.
   const get = (k) => chrome.storage.local.get([k]).then(r => r[k]);
-  // The anchor validator speaks the lean dialect (kind/width/peaks); the
+  // The anchor validator speaks the lean dialect (kind/width/root); the
   // mined schedule carries the same truths — hand it the wrapper with its
   // own fields filled.
   const asAnchorable = (sched) => ({
     kind: "lean",
     width: sched.width,
-    peaks: sched.peaks,
+    root: sched.root,
   });
+  // a schedule record is usable when it carries a root (the anchor's truth)
+  const hasRoot = (sched) => !!sched?.root;
   let minedSchedule = (await get("minedSchedule"))
     ?? (await chrome.storage.session.get(["minedSchedule"])).minedSchedule;
-  // THE HEAL (first-rig lesson): artifacts minted by the early
-  // pyramid path stored the bare {root,width,peaks} triple — correct
-  // truths, wrong dialect. The sign gate needs FAT or LEAN; a bare triple
-  // is neither and dies as "schedule artifact missing". Heal in place:
-  // the stem is derivable from the mnemonic we already hold (the lane's
-  // hardened stem — the same xpub the mine consumed), so a bare triple
-  // is UPGRADED to lean rather than refused. Idempotent: lean artifacts
-  // pass through untouched. Remove after the storage population has
-  // fully turned over (no bare triples left in any profile).
-  if (minedSchedule?.peaks?.length && !minedSchedule.kind && !minedSchedule.stemXpub && !minedSchedule.addresses?.length) {
+  // THE HEAL (first-rig lesson): artifacts minted by an earlier path stored
+  // the bare {root,width} record — correct truths, wrong dialect. The sign
+  // gate needs FAT or LEAN; a bare record is neither and dies as "schedule
+  // artifact missing". Heal in place: the stem is derivable from the
+  // mnemonic we already hold (the lane's hardened stem — the same xpub the
+  // mine consumed), so a bare record is UPGRADED to lean rather than
+  // refused. Idempotent: lean artifacts pass through untouched.
+  if (hasRoot(minedSchedule) && !minedSchedule.kind && !minedSchedule.stemXpub && !minedSchedule.addresses?.length) {
     minedSchedule = makeLeanArtifact({
       stemXpub: xpubForLane(mnemonic),
       width: minedSchedule.width,
-      peaks: minedSchedule.peaks,
       root: minedSchedule.root,
     });
     await chrome.storage.local.set({ minedSchedule });
     await chrome.storage.session.set({ minedSchedule });
-    announce("bare-triple schedule healed to lean in place ✓");
+    announce("bare schedule healed to lean in place ✓");
   }
-  if (minedSchedule?.peaks?.length) {
+  if (hasRoot(minedSchedule)) {
     try {
       await anchorArtifact(p, stored, asAnchorable(minedSchedule));
     } catch (e) {
       announce("working schedule failed its anchor check — trying the shadow origin…");
       const shadow = await get("minedScheduleShadow");
-      if (!shadow?.peaks?.length)
+      if (!hasRoot(shadow))
         throw new Error("The schedule's working copy is unsound and no shadow exists — re-run the mine (genesis Next).");
       await anchorArtifact(p, stored, asAnchorable(shadow)); // refuses loudly if the origin is also unsound
       minedSchedule = shadow;
@@ -572,7 +570,7 @@ async function doSerialSign(pc) {
     }
   } else {
     const shadow = await get("minedScheduleShadow");
-    if (!shadow?.peaks?.length)
+    if (!hasRoot(shadow))
       throw new Error("No mined schedule stored — re-run the mine (genesis Next) to restore the voice.");
     await anchorArtifact(p, stored, asAnchorable(shadow));
     minedSchedule = shadow;
@@ -589,31 +587,24 @@ async function doSerialSign(pc) {
   // renderer — and the builder below is the remote call (pageProofParallel
   // → proof:parallel). The ticks come back as `proof-progress` runtime
   // messages (see the onMessage listener below) so the bar still moves on
-  // real summits.
+  // real leaves.
   const buildProof = makeProofBuilder({
-    // 8 sub-mountains, cap 8 (measured: 16 subs of 65,536 leaves
-    // ran 230 s vs 196–208 s for 8 subs of 131,072 — the box has 16 cores
-    // and the browser's own threads already contend, so 16 workers is
-    // oversubscribed. Back to 8.)
-    subsPerMountain: 8,
-    cap: 8,
+    // the proof fan-out's worker count: the machine's, clamped to the
+    // part geometry by parallelProof (the proof's parts are 2,048 leaves).
+    cap: Math.max(1, Math.min(16, Number(navigator.hardwareConcurrency) || 8)),
     proof: async (args) => {
       const r = await chrome.runtime.sendMessage({
         kind: "pageProofParallel",
         args: {
-          xpub: args.xpub, width: args.width, ordinal: args.ordinal, peaks: args.peaks,
-          subSize: args.subSize, subsPerMountain: args.subsPerMountain, cap: args.cap,
-          subSummits: args.subSummits ?? null,
+          xpub: args.xpub, width: args.width, leafIndex: args.leafIndex,
+          partLeaves: args.partLeaves, cap: args.cap,
         },
       });
       if (!r?.ok) throw new Error(r?.error || "proof:parallel (offscreen) failed");
-      // the proof crossed a message boundary: BigInts came back as
-      // strings — restore the shape the blob encode expects
-      return {
-        ...r.proof,
-        leafPosition: BigInt(r.proof.leafPosition),
-        summitPosition: BigInt(r.proof.summitPosition),
-      };
+      // the proof crossed a message boundary: the wire carries plain JSON
+      // (leafIndex is a number, siblings are hex strings) — nothing to
+      // restore.
+      return r.proof;
     },
   });
   // THE PROGRESS BAR: the message-signing window
@@ -633,7 +624,7 @@ async function doSerialSign(pc) {
   // steps and one bar pretending to cover all of them read as "frozen at
   // 16%" — a long proof, then an unbounded device wait, then an instant
   // blob. Each bar carries its own label and its own truth: bar 1 is the
-  // proof's real fraction (sub-mountain summits), bar 2 is indeterminate
+  // proof's real fraction (leaves folded), bar 2 is indeterminate
   // (a human is pressing buttons — no honest percentage), bar 3 is instant.
   const setBar = (n, pct, label, indeterminate) => {
     const fill = $("bar" + (n === 1 ? "" : n) + "Fill");
@@ -733,7 +724,7 @@ async function doSerialSign(pc) {
       showBar("proof", __proofLeafDone, __proofLeafTotal);
     } catch {}
   };
-  announce("assembling the proof (window leaf, siblings, peaks)…");
+  announce("assembling the proof (window leaf, siblings)…");
   // THE TYPED LANE (typed_data branch): when the pending confirm
   // carries typedData (serial_signTypedData), the wallet hashes the EIP-712
   // digest here and passes it down; everything after is the same pipeline.

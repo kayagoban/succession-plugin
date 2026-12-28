@@ -541,6 +541,7 @@ async function pyramidMine({ xpub, count, partLeaves, onProgress }) {
       };
     },
     xpub, width: count, partLeaves,
+    cap: navigator.hardwareConcurrency || 8,
     onSummit,
   });
   // THE ARTIFACT SHAPE (the signing gate's two doors — first-rig lesson
@@ -556,7 +557,7 @@ async function pyramidMine({ xpub, count, partLeaves, onProgress }) {
   // completed correctly; the artifact stamping threw after the fold, and
   // the view painted "mining failed: args is not defined" over a finished
   // mine. The parameter is `xpub`, in hand since the destructure.
-  return makeLeanArtifact({ stemXpub: xpub, width: result.width, peaks: result.peaks, root: result.root, subSummits: result.subSummits });
+  return makeLeanArtifact({ stemXpub: xpub, width: result.width, root: result.root });
 }
 
 async function defaultMine(args) {

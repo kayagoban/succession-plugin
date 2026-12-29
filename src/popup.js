@@ -587,17 +587,15 @@ async function doSerialSign(pc) {
   // renderer — and the builder below is the remote call (pageProofParallel
   // → proof:parallel). The ticks come back as `proof-progress` runtime
   // messages (see the onMessage listener below) so the bar still moves on
-  // real leaves.
+  // real work.
   //
-  // THE FAST PROOF OVER THE WIRE (Dec 29): the builder now passes the
+  // THE FAST PROOF OVER THE WIRE (Dec 29): the builder passes the
   // artifact's partRoots (and root/partSize) through the message; the
-  // offscreen side runs parallelProofFast when they are present — the
-  // upper path is READ, only the leaf's part folds, fineSplit 8 on the
-  // pool — and falls back to parallelProof when the schedule has no part
-  // roots (an old record). The remote proof still returns the same
-  // {leafIndex, siblings}. The pool itself stays REMOTE (the offscreen
-  // document's workers), so the builder is makeProofBuilder({proof}) —
-  // the wire is the spawn.
+  // offscreen side runs parallelProofFast — the upper path is READ, only
+  // the leaf's part folds, fineSplit 8 on the pool. The remote proof
+  // returns the same {leafIndex, siblings}. The pool itself stays REMOTE
+  // (the offscreen document's workers), so the builder is
+  // makeProofBuilder({proof}) — the wire is the spawn.
   const buildProof = makeProofBuilder({
     // the proof fan-out's worker count: 8 (the offscreen pool's cap).
     cap: 8,
@@ -655,19 +653,28 @@ async function doSerialSign(pc) {
     fill.style.width = pct + "%";
     lab.textContent = label;
   };
-  // THE STAGE LAW: bar 1's label = the coordinator's stage name
-  // (proof-stage messages) plus, when leaf ticks arrive, the leaf count.
-  // The label is rebuilt from these two pieces; the bar's fraction comes
-  // from the leaf ticks only (there is no honest % for the sweep/stitch).
+  // THE STAGE LAW, FAST EDITION: bar 1's label = the proof's stage
+  // (roots → part → path) plus, when sub-block ticks arrive, the count of
+  // sub-blocks landed. The bar's fraction comes from the SUB-BLOCK ticks
+  // only: each fineSplit sub-block is one step of the leaf's part, so
+  // done/total counts sub-blocks — not leaves (the fast proof folds ~256
+  // leaves per worker; the old whole-tree fan-out ticked in leaves of the
+  // ENTIRE width, a scale that no longer arrives).
   let __proofStageName = "";
-  let __proofLeaf = "";
-  let __proofLeafDone = 0;
-  let __proofLeafTotal = 0;
+  let __proofSub = "";
+  let __proofSubDone = 0;
+  let __proofSubTotal = 0;
+  let __proofLastTick = null;
   const proofLabel = () => {
     const parts = [];
     if (__proofStageName) parts.push(__proofStageName);
-    if (__proofLeaf) parts.push(__proofLeaf);
+    if (__proofSub) parts.push(__proofSub);
     return parts.join("  ·  ") || "building the proof…";
+  };
+  const STAGE_TEXT = {
+    roots: "reading the artifact's part roots…",
+    part: "folding the window's part (split across workers)…",
+    path: "walking the path to the root…",
   };
   const showBar = (phase, done, total) => {
     const bar = $("bar");
@@ -680,10 +687,15 @@ async function doSerialSign(pc) {
       case "window": setBar(1, 12, "deriving the window…"); break;
       case "key": setBar(1, 16, "deriving the signing key…"); break;
       case "proof":
-        setBar(1, total ? Math.round((done / total) * 100) : 0, proofLabel());
+        // the fraction is the sub-block count; the stage word maps to its
+        // sentence (the library's stage names are terse, the window isn't).
+        setBar(1,
+          __proofSubTotal ? Math.round((__proofSubDone / __proofSubTotal) * 100) : (STAGE_TEXT[__proofStageName] ? 20 : 0),
+          (STAGE_TEXT[__proofStageName] || __proofStageName || "building the proof…")
+            + (__proofSub ? `  ·  ${__proofSub}` : ""));
         break;
       case "digest": setBar(2, 0, "digesting the message…"); break;
-      case "device": setBar(2, 100, "waiting for the wallet to approve — sign on the Ledger…", true); break;
+      case "device": setBar(2, 100, "waiting for the signature…", true); break;
       case "blob":
         // the signature has come back: bar 2 is done, bar 3 is instant
         setBar(2, 100, "signed ✓");
@@ -707,9 +719,9 @@ async function doSerialSign(pc) {
       showBar(e.phase, e.done, e.total);
     } catch { /* never break signing */ }
   };
-  // THE STAGE LAW: the proof's stage names come from the
-  // coordinator (proof-stage messages) — shown in bar 1's label. The leaf
-  // ticks (proof-progress) still set the bar's fraction.
+  // THE STAGE LAW: the proof's stage names come from the proof
+  // (proof-stage messages) — mapped to their sentences in bar 1's label.
+  // The sub-block ticks (proof-progress) set the bar's fraction.
   __proofStage = (name) => {
     try {
       __proofStageName = String(name || "");
@@ -721,21 +733,34 @@ async function doSerialSign(pc) {
           tl.proofStages[String(name)] = Date.now();
         }
       } catch {}
-      showBar("proof", __proofLeafDone, __proofLeafTotal);
+      showBar("proof");
     } catch {}
   };
-  // the offscreen pool's ticks (runtime messages) drive the same bar
+  // the offscreen pool's ticks (runtime messages) drive the same bar.
+  // FAST SHAPE: parallelProofFast emits one tick per landed sub-block,
+  // (done = subSize leaves, total = partSize) — a repeated (256, 256), NOT
+  // a growing fraction of the whole width. The window therefore counts
+  // TICKS (sub-blocks landed), not leaves: bar fraction = ticks/expected.
+  // The expected count comes from the artifact's geometry (partSize /
+  // fineSplit); unknown, the label still reads and the bar pulses by stage.
   __proofProgress = (done, total) => {
     try {
-      __proofLeafDone = Number(done) || 0;
-      __proofLeafTotal = Number(total) || 0;
-      __proofLeaf = __proofLeafTotal
-        ? `${__proofLeafDone.toLocaleString()} / ${__proofLeafTotal.toLocaleString()} leaves (${Math.round((__proofLeafDone / __proofLeafTotal) * 100)}%)`
+      const last = __proofLastTick || {};
+      const sameAsLast = last.done === Number(done) && last.total === Number(total);
+      __proofLastTick = { done: Number(done), total: Number(total) };
+      if (sameAsLast && __proofSubTotal) __proofSubDone += 1;
+      else if (__proofLastTick.total && __proofLastTick.total !== __proofSubTotal) {
+        // first tick (or geometry changed): calibrate from the tick itself
+        __proofSubTotal = Math.round(Number(total) / Math.max(1, Number(done))) || 0;
+        __proofSubDone = 1;
+      }
+      __proofSub = __proofSubTotal
+        ? `sub-block ${__proofSubDone} / ${__proofSubTotal}`
         : "";
-      showBar("proof", __proofLeafDone, __proofLeafTotal);
-    } catch {}
+      showBar("proof");
+    } catch { /* never break signing */ }
   };
-  announce("assembling the proof (window leaf, siblings)…");
+  announce("building the proof…");
   // THE TYPED LANE (typed_data branch): when the pending confirm
   // carries typedData (serial_signTypedData), the wallet hashes the EIP-712
   // digest here and passes it down; everything after is the same pipeline.

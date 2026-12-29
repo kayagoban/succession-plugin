@@ -2,10 +2,10 @@
 // Live localnet kingdom for the dev-only harness (never shipped in
 // a release build; the harness is a dev page).
 export const HARNESS_CFG = {
-  "RPC": "http://127.0.0.1:8545",
-  "CHAIN_ID": 31337,
+  "RPC": "http://192.168.1.151:8546",
+  "CHAIN_ID": 11155111,
   "WALLET": "0xf14718a45262d74aa15B128598Ca594272F5b964",
   "FAMILY": "44'/60'/235711'/128'/",
-  "REGISTRY": "0x5FbDB2315678afecb367f032d93F642f64180aa3",
+  "REGISTRY": "0xcb611C6dAf9AEc455c356395f603c8dcabaaC4Bd",
   "HELPER": "0xCf7Ed3AccA5a467e9e704C703E8D87F634fB0Fc9"
 };

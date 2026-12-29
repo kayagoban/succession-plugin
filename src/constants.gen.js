@@ -5,12 +5,12 @@
 // PRIVACY: carries OUR instance addresses and LAN RPC endpoint. Gitignored
 // (see .gitignore); never enters history.
 
-export const RPC = "http://127.0.0.1:8545";
-export const CHAIN_ID = 31337;
+export const RPC = "http://192.168.1.151:8546";
+export const CHAIN_ID = 11155111;
 
 // current era: 0x11DC37283fe305A93275bF6E49CdfFB278C1C9f7 @ 0x5FbDB2315678afecb367f032d93F642f64180aa3
 export const WALLET = "0x11DC37283fe305A93275bF6E49CdfFB278C1C9f7";
-export const REGISTRY = "0x5FbDB2315678afecb367f032d93F642f64180aa3";
+export const REGISTRY = "0xcb611C6dAf9AEc455c356395f603c8dcabaaC4Bd";
 export const FAMILY = "44'/60'/235711'/0/"; // device template, no m/ prefix
 
 // Token registry — mirrors public_constants.TOKENS (all chains, one list). Each contract

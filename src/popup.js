@@ -588,16 +588,27 @@ async function doSerialSign(pc) {
   // → proof:parallel). The ticks come back as `proof-progress` runtime
   // messages (see the onMessage listener below) so the bar still moves on
   // real leaves.
+  //
+  // THE FAST PROOF OVER THE WIRE (Dec 29): the builder now passes the
+  // artifact's partRoots (and root/partSize) through the message; the
+  // offscreen side runs parallelProofFast when they are present — the
+  // upper path is READ, only the leaf's part folds, fineSplit 8 on the
+  // pool — and falls back to parallelProof when the schedule has no part
+  // roots (an old record). The remote proof still returns the same
+  // {leafIndex, siblings}. The pool itself stays REMOTE (the offscreen
+  // document's workers), so the builder is makeProofBuilder({proof}) —
+  // the wire is the spawn.
   const buildProof = makeProofBuilder({
-    // the proof fan-out's worker count: 8, clamped to the part geometry
-    // by parallelProof (the proof's parts are 2,048 leaves).
+    // the proof fan-out's worker count: 8 (the offscreen pool's cap).
     cap: 8,
     proof: async (args) => {
       const r = await chrome.runtime.sendMessage({
         kind: "pageProofParallel",
         args: {
           xpub: args.xpub, width: args.width, leafIndex: args.leafIndex,
-          partLeaves: args.partLeaves, cap: args.cap,
+          partLeaves: args.partLeaves ?? minedSchedule.partSize, cap: args.cap,
+          partRoots: minedSchedule.partRoots, root: minedSchedule.root,
+          partSize: minedSchedule.partSize, fineSplit: 8,
         },
       });
       if (!r?.ok) throw new Error(r?.error || "proof:parallel (offscreen) failed");

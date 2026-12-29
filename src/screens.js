@@ -44,7 +44,7 @@ import { wizButtons } from "./pagekit.js";
 // import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
 import { $, trace, FIRST_SIGNER_PATH, NET_NAME } from "./screens-internals.js";
 import { viewGenesisPending, viewTxAcceptance } from "./views.js";
-import { foldCoordinator } from "succession-library-js";
+import { foldCoordinator, makeLeanArtifactFast } from "succession-library-js";
 
 // $ and trace are imported from screens-internals.js (shared with views.js).
 
@@ -553,7 +553,19 @@ async function pyramidMine({ xpub, count, partLeaves, onProgress }) {
   // completed correctly; the artifact stamping threw after the fold, and
   // the view painted "mining failed: args is not defined" over a finished
   // mine. The parameter is `xpub`, in hand since the destructure.
-  return makeLeanArtifact({ stemXpub: xpub, width: result.width, root: result.root });
+  //
+  // THE FAST ARTIFACT (Dec 29): the mine's part roots ARE in hand —
+  // foldCoordinator returns them as its answers — so the artifact saves
+  // them (makeLeanArtifactFast). They are what the fast proofs
+  // (serialProofFast / parallelProofFast) read instead of re-folding the
+  // tree: the upper path becomes array reads and only the leaf's own part
+  // folds. Throwing them away (the old makeLeanArtifact call) made every
+  // sign rebuild the whole tree. ~32 bytes per part (~32 KB at the
+  // genesis width), the same trade the record always made with its peaks.
+  return makeLeanArtifactFast({
+    stemXpub: xpub, width: result.width, root: result.root,
+    partSize: result.partSize, partRoots: result.partRoots,
+  });
 }
 
 async function defaultMine(args) {

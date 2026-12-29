@@ -500,7 +500,7 @@ async function doSerialSign(pc) {
   //  mnemonic → firstSigner → Registry.walletOf → wallet (must equal the
   //  wallet of record — the chain itself performs the ownership check)
   //  → the wallet's deployHeight (the contract's immutable)
-  //  → the mined schedule's peaks from session (THE ONLY MEMORY).
+  //  → the mined schedule (stemXpub/width/root) from session.
   // A browser restart loses session — the refusal says re-mine, loudly.
   const DEVICE = await effectiveDevice(CHAIN_ID);
   const mnemonic = (await chrome.storage.session.get(["softwareMnemonic"])).softwareMnemonic
@@ -522,49 +522,47 @@ async function doSerialSign(pc) {
   const deployHeight = Number(BigInt(await p.call({ to: stored, data: bhData })));
 
   // THE ONLY MEMORY, THREE COPIES, ONE WRITER: local working copy (mine-
-  // authored, graft-promoted), the write-once shadow (origin — read ONLY
-  // when the working copy fails its anchor check), session mirror. The
-  // anchor check (peakBagging(width,peaks) == live serialRoot) is the
-  // validator: no copy can produce a live-looking lie; an unsound pair
-  // refuses and demands a re-mine.
+  // authored), the write-once shadow (origin — read ONLY when the working
+  // copy fails its anchor check), session mirror. The anchor check
+  // (root == live serialRoot) is the validator: no copy can produce a
+  // live-looking lie; an unsound pair refuses and demands a re-mine.
   const get = (k) => chrome.storage.local.get([k]).then(r => r[k]);
-  // The anchor validator speaks the lean dialect (kind/width/peaks); the
+  // The anchor validator speaks the lean dialect (kind/width/root); the
   // mined schedule carries the same truths — hand it the wrapper with its
   // own fields filled.
   const asAnchorable = (sched) => ({
     kind: "lean",
     width: sched.width,
-    peaks: sched.peaks,
+    root: sched.root,
   });
+  // a schedule record is usable when it carries a root (the anchor's truth)
+  const hasRoot = (sched) => !!sched?.root;
   let minedSchedule = (await get("minedSchedule"))
     ?? (await chrome.storage.session.get(["minedSchedule"])).minedSchedule;
-  // THE HEAL (first-rig lesson): artifacts minted by the early
-  // pyramid path stored the bare {root,width,peaks} triple — correct
-  // truths, wrong dialect. The sign gate needs FAT or LEAN; a bare triple
-  // is neither and dies as "schedule artifact missing". Heal in place:
-  // the stem is derivable from the mnemonic we already hold (the lane's
-  // hardened stem — the same xpub the mine consumed), so a bare triple
-  // is UPGRADED to lean rather than refused. Idempotent: lean artifacts
-  // pass through untouched. Remove after the storage population has
-  // fully turned over (no bare triples left in any profile).
-  if (minedSchedule?.peaks?.length && !minedSchedule.kind && !minedSchedule.stemXpub && !minedSchedule.addresses?.length) {
+  // THE HEAL (first-rig lesson): artifacts minted by an earlier path stored
+  // the bare {root,width} record — correct truths, wrong dialect. The sign
+  // gate needs FAT or LEAN; a bare record is neither and dies as "schedule
+  // artifact missing". Heal in place: the stem is derivable from the
+  // mnemonic we already hold (the lane's hardened stem — the same xpub the
+  // mine consumed), so a bare record is UPGRADED to lean rather than
+  // refused. Idempotent: lean artifacts pass through untouched.
+  if (hasRoot(minedSchedule) && !minedSchedule.kind && !minedSchedule.stemXpub && !minedSchedule.addresses?.length) {
     minedSchedule = makeLeanArtifact({
       stemXpub: xpubForLane(mnemonic),
       width: minedSchedule.width,
-      peaks: minedSchedule.peaks,
       root: minedSchedule.root,
     });
     await chrome.storage.local.set({ minedSchedule });
     await chrome.storage.session.set({ minedSchedule });
-    announce("bare-triple schedule healed to lean in place ✓");
+    announce("bare schedule healed to lean in place ✓");
   }
-  if (minedSchedule?.peaks?.length) {
+  if (hasRoot(minedSchedule)) {
     try {
       await anchorArtifact(p, stored, asAnchorable(minedSchedule));
     } catch (e) {
       announce("working schedule failed its anchor check — trying the shadow origin…");
       const shadow = await get("minedScheduleShadow");
-      if (!shadow?.peaks?.length)
+      if (!hasRoot(shadow))
         throw new Error("The schedule's working copy is unsound and no shadow exists — re-run the mine (genesis Next).");
       await anchorArtifact(p, stored, asAnchorable(shadow)); // refuses loudly if the origin is also unsound
       minedSchedule = shadow;
@@ -572,7 +570,7 @@ async function doSerialSign(pc) {
     }
   } else {
     const shadow = await get("minedScheduleShadow");
-    if (!shadow?.peaks?.length)
+    if (!hasRoot(shadow))
       throw new Error("No mined schedule stored — re-run the mine (genesis Next) to restore the voice.");
     await anchorArtifact(p, stored, asAnchorable(shadow));
     minedSchedule = shadow;
@@ -589,31 +587,33 @@ async function doSerialSign(pc) {
   // renderer — and the builder below is the remote call (pageProofParallel
   // → proof:parallel). The ticks come back as `proof-progress` runtime
   // messages (see the onMessage listener below) so the bar still moves on
-  // real summits.
+  // real work.
+  //
+  // THE FAST PROOF OVER THE WIRE (Dec 29): the builder passes the
+  // artifact's partRoots (and root/partSize) through the message; the
+  // offscreen side runs parallelProofFast — the upper path is READ, only
+  // the leaf's part folds, fineSplit 8 on the pool. The remote proof
+  // returns the same {leafIndex, siblings}. The pool itself stays REMOTE
+  // (the offscreen document's workers), so the builder is
+  // makeProofBuilder({proof}) — the wire is the spawn.
   const buildProof = makeProofBuilder({
-    // 8 sub-mountains, cap 8 (measured: 16 subs of 65,536 leaves
-    // ran 230 s vs 196–208 s for 8 subs of 131,072 — the box has 16 cores
-    // and the browser's own threads already contend, so 16 workers is
-    // oversubscribed. Back to 8.)
-    subsPerMountain: 8,
+    // the proof fan-out's worker count: 8 (the offscreen pool's cap).
     cap: 8,
     proof: async (args) => {
       const r = await chrome.runtime.sendMessage({
         kind: "pageProofParallel",
         args: {
-          xpub: args.xpub, width: args.width, ordinal: args.ordinal, peaks: args.peaks,
-          subSize: args.subSize, subsPerMountain: args.subsPerMountain, cap: args.cap,
-          subSummits: args.subSummits ?? null,
+          xpub: args.xpub, width: args.width, leafIndex: args.leafIndex,
+          partLeaves: args.partLeaves ?? minedSchedule.partSize, cap: args.cap,
+          partRoots: minedSchedule.partRoots, root: minedSchedule.root,
+          partSize: minedSchedule.partSize, fineSplit: 8,
         },
       });
       if (!r?.ok) throw new Error(r?.error || "proof:parallel (offscreen) failed");
-      // the proof crossed a message boundary: BigInts came back as
-      // strings — restore the shape the blob encode expects
-      return {
-        ...r.proof,
-        leafPosition: BigInt(r.proof.leafPosition),
-        summitPosition: BigInt(r.proof.summitPosition),
-      };
+      // the proof crossed a message boundary: the wire carries plain JSON
+      // (leafIndex is a number, siblings are hex strings) — nothing to
+      // restore.
+      return r.proof;
     },
   });
   // THE PROGRESS BAR: the message-signing window
@@ -633,7 +633,7 @@ async function doSerialSign(pc) {
   // steps and one bar pretending to cover all of them read as "frozen at
   // 16%" — a long proof, then an unbounded device wait, then an instant
   // blob. Each bar carries its own label and its own truth: bar 1 is the
-  // proof's real fraction (sub-mountain summits), bar 2 is indeterminate
+  // proof's real fraction (leaves folded), bar 2 is indeterminate
   // (a human is pressing buttons — no honest percentage), bar 3 is instant.
   const setBar = (n, pct, label, indeterminate) => {
     const fill = $("bar" + (n === 1 ? "" : n) + "Fill");
@@ -653,19 +653,28 @@ async function doSerialSign(pc) {
     fill.style.width = pct + "%";
     lab.textContent = label;
   };
-  // THE STAGE LAW: bar 1's label = the coordinator's stage name
-  // (proof-stage messages) plus, when leaf ticks arrive, the leaf count.
-  // The label is rebuilt from these two pieces; the bar's fraction comes
-  // from the leaf ticks only (there is no honest % for the sweep/stitch).
+  // THE STAGE LAW, FAST EDITION: bar 1's label = the proof's stage
+  // (roots → part → path) plus, when sub-block ticks arrive, the count of
+  // sub-blocks landed. The bar's fraction comes from the SUB-BLOCK ticks
+  // only: each fineSplit sub-block is one step of the leaf's part, so
+  // done/total counts sub-blocks — not leaves (the fast proof folds ~256
+  // leaves per worker; the old whole-tree fan-out ticked in leaves of the
+  // ENTIRE width, a scale that no longer arrives).
   let __proofStageName = "";
-  let __proofLeaf = "";
-  let __proofLeafDone = 0;
-  let __proofLeafTotal = 0;
+  let __proofSub = "";
+  let __proofSubDone = 0;
+  let __proofSubTotal = 0;
+  let __proofLastTick = null;
   const proofLabel = () => {
     const parts = [];
     if (__proofStageName) parts.push(__proofStageName);
-    if (__proofLeaf) parts.push(__proofLeaf);
+    if (__proofSub) parts.push(__proofSub);
     return parts.join("  ·  ") || "building the proof…";
+  };
+  const STAGE_TEXT = {
+    roots: "reading the artifact's part roots…",
+    part: "folding the window's part (split across workers)…",
+    path: "walking the path to the root…",
   };
   const showBar = (phase, done, total) => {
     const bar = $("bar");
@@ -678,10 +687,15 @@ async function doSerialSign(pc) {
       case "window": setBar(1, 12, "deriving the window…"); break;
       case "key": setBar(1, 16, "deriving the signing key…"); break;
       case "proof":
-        setBar(1, total ? Math.round((done / total) * 100) : 0, proofLabel());
+        // the fraction is the sub-block count; the stage word maps to its
+        // sentence (the library's stage names are terse, the window isn't).
+        setBar(1,
+          __proofSubTotal ? Math.round((__proofSubDone / __proofSubTotal) * 100) : (STAGE_TEXT[__proofStageName] ? 20 : 0),
+          (STAGE_TEXT[__proofStageName] || __proofStageName || "building the proof…")
+            + (__proofSub ? `  ·  ${__proofSub}` : ""));
         break;
       case "digest": setBar(2, 0, "digesting the message…"); break;
-      case "device": setBar(2, 100, "waiting for the wallet to approve — sign on the Ledger…", true); break;
+      case "device": setBar(2, 100, "waiting for the signature…", true); break;
       case "blob":
         // the signature has come back: bar 2 is done, bar 3 is instant
         setBar(2, 100, "signed ✓");
@@ -705,9 +719,9 @@ async function doSerialSign(pc) {
       showBar(e.phase, e.done, e.total);
     } catch { /* never break signing */ }
   };
-  // THE STAGE LAW: the proof's stage names come from the
-  // coordinator (proof-stage messages) — shown in bar 1's label. The leaf
-  // ticks (proof-progress) still set the bar's fraction.
+  // THE STAGE LAW: the proof's stage names come from the proof
+  // (proof-stage messages) — mapped to their sentences in bar 1's label.
+  // The sub-block ticks (proof-progress) set the bar's fraction.
   __proofStage = (name) => {
     try {
       __proofStageName = String(name || "");
@@ -719,21 +733,34 @@ async function doSerialSign(pc) {
           tl.proofStages[String(name)] = Date.now();
         }
       } catch {}
-      showBar("proof", __proofLeafDone, __proofLeafTotal);
+      showBar("proof");
     } catch {}
   };
-  // the offscreen pool's ticks (runtime messages) drive the same bar
+  // the offscreen pool's ticks (runtime messages) drive the same bar.
+  // FAST SHAPE: parallelProofFast emits one tick per landed sub-block,
+  // (done = subSize leaves, total = partSize) — a repeated (256, 256), NOT
+  // a growing fraction of the whole width. The window therefore counts
+  // TICKS (sub-blocks landed), not leaves: bar fraction = ticks/expected.
+  // The expected count comes from the artifact's geometry (partSize /
+  // fineSplit); unknown, the label still reads and the bar pulses by stage.
   __proofProgress = (done, total) => {
     try {
-      __proofLeafDone = Number(done) || 0;
-      __proofLeafTotal = Number(total) || 0;
-      __proofLeaf = __proofLeafTotal
-        ? `${__proofLeafDone.toLocaleString()} / ${__proofLeafTotal.toLocaleString()} leaves (${Math.round((__proofLeafDone / __proofLeafTotal) * 100)}%)`
+      const last = __proofLastTick || {};
+      const sameAsLast = last.done === Number(done) && last.total === Number(total);
+      __proofLastTick = { done: Number(done), total: Number(total) };
+      if (sameAsLast && __proofSubTotal) __proofSubDone += 1;
+      else if (__proofLastTick.total && __proofLastTick.total !== __proofSubTotal) {
+        // first tick (or geometry changed): calibrate from the tick itself
+        __proofSubTotal = Math.round(Number(total) / Math.max(1, Number(done))) || 0;
+        __proofSubDone = 1;
+      }
+      __proofSub = __proofSubTotal
+        ? `sub-block ${__proofSubDone} / ${__proofSubTotal}`
         : "";
-      showBar("proof", __proofLeafDone, __proofLeafTotal);
-    } catch {}
+      showBar("proof");
+    } catch { /* never break signing */ }
   };
-  announce("assembling the proof (window leaf, siblings, peaks)…");
+  announce("building the proof…");
   // THE TYPED LANE (typed_data branch): when the pending confirm
   // carries typedData (serial_signTypedData), the wallet hashes the EIP-712
   // digest here and passes it down; everything after is the same pipeline.

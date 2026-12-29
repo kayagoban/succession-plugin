@@ -63,19 +63,24 @@ export const xpubForLane = (_mnemonic, _laneRoot) => "xpub" + "1".repeat(20);
 // upgrades bare-triple artifacts to lean; the teststub mirrors the exports
 // the real library provides. The stub makeLeanArtifact stamps kind only —
 // geometry assertions live in the real lib's own nets.
-export const makeLeanArtifact = ({ lane, stemXpub, width, peaks, root }) => ({
+export const makeLeanArtifact = ({ lane, stemXpub, width, root }) => ({
   version: 1, kind: "lean", lane: lane ?? "m/test", stemXpub, width: Number(width),
-  peaks: (peaks ?? []).map(String), root: String(root), deployHeight: null,
+  root: String(root), deployHeight: null,
 });
 
 // THE FOLD SEAM: the plugin consumes the library's fold
 // coordinator/fold-range through the barrel; the stub mirrors those names so
 // the screens net compiles (the tests that need real folding run against the
 // library, not this bundle).
-export const foldCoordinator = async () => ({ summary: null });
-export const foldRange = async () => ({ summitHash: "0x" + "00".repeat(32), width: 0 });
-export const parallelProof = async () => ({ siblings: [], peaks: [] });
+export const foldCoordinator = async () => ({ root: "0x" + "11".repeat(32), width: 12, partSize: 4, partRoots: [] });
+export const foldCoordinatorSMP = foldCoordinator;
+export const foldRange = async () => ({ startIdx: 0, endIdx: 4, partSize: 4, leafCount: 4, root: "0x" + "00".repeat(32) });
+export const parallelProof = async () => ({ leafIndex: 0, siblings: [] });
 export const nodeWorkerSpawner = () => async () => ({ postMessage() {}, terminate() {} });
-export const stitchSiblings = (x) => x;
-export const verifyStitched = () => true;
-export const clampFineSplit = (x) => x;
+export const merkleLeafHash = (a) => "0x" + "00".repeat(32);
+export const merkleNodeHash = (a, b) => "0x" + "00".repeat(32);
+export const merkle_buildPart = () => ({ partIndex: 0, partSize: 4, node: [], root: "0x" + "00".repeat(32) });
+export const merkle_buildSlice = () => ({ parts: new Map(), root: null });
+export const merkle_pathInSlice = () => ({ leafIndex: 0, siblings: [] });
+export const merkle_partSizeFor = () => 4;
+export const merkle_partRanges = () => [];

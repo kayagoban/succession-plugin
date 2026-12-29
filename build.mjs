@@ -23,6 +23,7 @@ await esbuild.build({
   define: { "process.env.NODE_ENV": '"production"', "window": "globalThis" },
   loader: { ".js": "jsx" },
   inject: ["src/buffer-shim.js"],
+  external: ["node:worker_threads"],
   banner: { js: "" },
   minify: false,
 });

@@ -8,9 +8,9 @@
 export const RPC = "http://192.168.1.151:8546";
 export const CHAIN_ID = 11155111;
 
-// current era: 0x11DC37283fe305A93275bF6E49CdfFB278C1C9f7 @ 0x377Ec14Fc52aCfF8f2a588338c88A6cef1c3D18a
+// current era: 0x11DC37283fe305A93275bF6E49CdfFB278C1C9f7 @ 0x5FbDB2315678afecb367f032d93F642f64180aa3
 export const WALLET = "0x11DC37283fe305A93275bF6E49CdfFB278C1C9f7";
-export const REGISTRY = "0x377Ec14Fc52aCfF8f2a588338c88A6cef1c3D18a";
+export const REGISTRY = "0xcb611C6dAf9AEc455c356395f603c8dcabaaC4Bd";
 export const FAMILY = "44'/60'/235711'/0/"; // device template, no m/ prefix
 
 // Token registry — mirrors public_constants.TOKENS (all chains, one list). Each contract

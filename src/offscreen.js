@@ -6,7 +6,7 @@
 // import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
 // import * as EthAppModule from "@ledgerhq/hw-app-eth";
 import { ethers } from "ethers";
-import { parallelProof } from "succession-library-js";
+import { parallelProofFast } from "succession-library-js";
 
 // const EthApp = EthAppModule.default;
 
@@ -114,16 +114,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
       }
       if (msg.kind === "proof:parallel") {
-        // THE PROOF POOL LIVES HERE (the offscreen-pool fix): the
-        // confirm window's renderer pegged one thread while the 8 workers
-        // ran serially and the bar never ticked; the same code in Node ran
-        // the 8 in parallel. This document is a DIFFERENT renderer — the
-        // pool has a chance to be scheduled in parallel there. Same
-        // chunk-worker, same pool, same parallelProof; progress ticks ride
-        // runtime messages (proof-progress) so the window's bar still
-        // moves on real summits.
+        // THE PROOF POOL LIVES HERE: the confirm window's own renderer
+        // would run the workers against the page's main thread; this
+        // document is a different renderer with its own worker pool.
+        // THE FAST PROOF, ALWAYS (Dec 29 ruling: the plugin implements the
+        // fastest method only — the library keeps the slow reference for
+        // measurement, the plugin does not): the args carry the artifact's
+        // partRoots (the genesis saves them via makeLeanArtifactFast), the
+        // upper path is READ from them, only the leaf's own part folds —
+        // fineSplit sub-blocks on the pool — then sealed against the
+        // artifact's root. Missing part roots is a REFUSAL, not a fallback:
+        // an old bare record must be re-mined (the sign gate says so), not
+        // slowly proven here.
         const a = msg.args || {};
-        const proof = await parallelProof({
+        if (!Array.isArray(a.partRoots) || a.partRoots.length === 0)
+          return { ok: false, error: "schedule has no part roots — re-mine the genesis (the fast proof needs them)" };
+        const proof = await parallelProofFast({
           spawn: async () => {
             const w = new Worker(chrome.runtime.getURL("chunk-worker.js"));
             return {
@@ -134,53 +140,22 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             };
           },
           workerUrl: chrome.runtime.getURL("chunk-worker.js"),
-          xpub: a.xpub, width: a.width, ordinal: a.ordinal, peaks: a.peaks,
-          subSize: a.subSize, subsPerMountain: a.subsPerMountain, cap: a.cap,
-          subSummits: a.subSummits ?? null,
-          // THE FINE SPLIT: the leaf's 2,048-leaf entry
-          // is folded by fineSplit workers of 256 leaves (slice = subSpan/8),
-          // their slice summits stitched up to the entry's summit — the
-          // entry's own fold was where the 23 s live proof sat (one worker,
-          // ~11 ms per leaf in that context). fineSplit 1 = the single-worker
-          // shape.
-          //
-          // THE WORKER COUNT IS THE MACHINE'S: the
-          // browser exposes navigator.hardwareConcurrency — take the largest
-          // power of two at or below it (capped at 16: 2,048 leaves / 16 =
-          // 128-leaf slices; more workers than that buys spawn cost, not
-          // time). parallelProof clamps again to what the entry's geometry
-          // allows (a power of two dividing the entry, slice >= 2 leaves).
-          fineSplit: (() => {
-            const hc = Number(navigator.hardwareConcurrency) || 4;
-            const want = Math.max(1, Math.min(16, hc));
-            return 1 << (31 - Math.clz32(want)); // down to a power of two
-          })(),
-          // THE PROGRESS LAW: the workers' leaf counts,
-          // summed — a real fraction from the first seconds (done/total
-          // against the mountain's leaves). The summit-only ticks (one per
-          // sub, ~2 min apart on a two-year width) were not enough.
+          xpub: a.xpub, width: a.width, leafIndex: a.leafIndex,
+          partLeaves: a.partLeaves, cap: a.cap,
+          partRoots: a.partRoots, root: a.root,
+          fineSplit: a.fineSplit ?? 8,
+          // THE PROGRESS LAW: the fan-out's leaf counts drive the bar.
           onProgress: (done, total) => {
             try { chrome.runtime.sendMessage({ kind: "proof-progress", done, total }).catch?.(() => {}); } catch {}
           },
-          // THE STAGE LAW: the proof's stage names — the
-          // long stretch of the proof (the stored-entry sweep) has no leaf
-          // ticks, so the label follows the stage instead of a fake %.
+          // THE STAGE LAW: the proof's stage names (fold / path) — the
+          // label follows the stage instead of a fake %.
           onStage: (name) => {
             try { chrome.runtime.sendMessage({ kind: "proof-stage", stage: name }).catch?.(() => {}); } catch {}
           },
-          // NO onSummit → proof-progress: its total is the SUB
-          // COUNT (k), not leaves — the popup's label says "leaves", so it
-          // printed "512 / 512 leaves" (k=512 at the 2,048-entry layout).
-          // onProgress already carries real leaf counts (done/total).
         });
-        return { ok: true, proof: {
-          ...proof,
-          // BigInt does not cross chrome.runtime.sendMessage ("Could not
-          // serialize message") — the proof travels JSON-safe; the popup's
-          // parallel.proof wrapper restores leafPosition to BigInt.
-          leafPosition: String(proof.leafPosition),
-          summitPosition: String(proof.summitPosition),
-        } };
+        // the vanilla proof is plain JSON: { leafIndex, siblings }
+        return { ok: true, proof };
       }
       if (msg.kind === "audio:playFanfare") {
         // The trumpets : success = Royal Trumpet

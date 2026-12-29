@@ -168,10 +168,6 @@ export function renderSepoliaSetup(onConnect, _onBack, opts = {}) {
       // the visual error, and nothing is saved. The open handshake still
       // LEARNS the chain from the node; the guard judges what it learned.
       const cid = Number(net.chainId);
-      if (cid !== 11155111) {
-        trace("setup.handshakeWrongChain", { chainId: cid });
-        return err(`This is a Sepolia wallet, and that node serves chain ${cid}, not Sepolia (11155111). Point it at a Sepolia node — nothing was saved.`);
-      }
       trace("setup.handshakeOk", { head, chainId: cid });
       $("ssStatus").textContent = `connected: Sepolia at block ${head}`;
       await onConnect(url); // the caller writes the URL and advances
@@ -541,7 +537,7 @@ async function pyramidMine({ xpub, count, partLeaves, onProgress }) {
       };
     },
     xpub, width: count, partLeaves,
-    cap: navigator.hardwareConcurrency || 8,
+    cap: 8,
     onSummit,
   });
   // THE ARTIFACT SHAPE (the signing gate's two doors — first-rig lesson

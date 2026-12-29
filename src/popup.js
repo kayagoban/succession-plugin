@@ -589,9 +589,9 @@ async function doSerialSign(pc) {
   // messages (see the onMessage listener below) so the bar still moves on
   // real leaves.
   const buildProof = makeProofBuilder({
-    // the proof fan-out's worker count: the machine's, clamped to the
-    // part geometry by parallelProof (the proof's parts are 2,048 leaves).
-    cap: Math.max(1, Math.min(16, Number(navigator.hardwareConcurrency) || 8)),
+    // the proof fan-out's worker count: 8, clamped to the part geometry
+    // by parallelProof (the proof's parts are 2,048 leaves).
+    cap: 8,
     proof: async (args) => {
       const r = await chrome.runtime.sendMessage({
         kind: "pageProofParallel",

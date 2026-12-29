@@ -6,7 +6,7 @@
 // import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
 // import * as EthAppModule from "@ledgerhq/hw-app-eth";
 import { ethers } from "ethers";
-import { parallelProof, parallelProofFast } from "succession-library-js";
+import { parallelProofFast } from "succession-library-js";
 
 // const EthApp = EthAppModule.default;
 
@@ -117,28 +117,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         // THE PROOF POOL LIVES HERE: the confirm window's own renderer
         // would run the workers against the page's main thread; this
         // document is a different renderer with its own worker pool.
-        // Same chunk-worker. THE FAST PROOF (Dec 29): when the args carry
-        // the artifact's partRoots (the genesis saves them since
-        // makeLeanArtifactFast), the upper path is READ from them and
-        // only the leaf's own part folds — fineSplit sub-blocks on the
-        // pool — then sealed against the artifact's root. Without part
-        // roots the whole-tree parallelProof runs (the slow reference).
+        // THE FAST PROOF, ALWAYS (Dec 29 ruling: the plugin implements the
+        // fastest method only — the library keeps the slow reference for
+        // measurement, the plugin does not): the args carry the artifact's
+        // partRoots (the genesis saves them via makeLeanArtifactFast), the
+        // upper path is READ from them, only the leaf's own part folds —
+        // fineSplit sub-blocks on the pool — then sealed against the
+        // artifact's root. Missing part roots is a REFUSAL, not a fallback:
+        // an old bare record must be re-mined (the sign gate says so), not
+        // slowly proven here.
         const a = msg.args || {};
-        const useFast = Array.isArray(a.partRoots) && a.partRoots.length > 0;
-        const spawnFn = async () => {
-          const w = new Worker(chrome.runtime.getURL("chunk-worker.js"));
-          return {
-            postMessage: (m) => w.postMessage(m),
-            set onmessage(f) { w.onmessage = f; },
-            set onerror(f) { w.onerror = f; },
-            terminate: () => w.terminate(),
-          };
-        };
-        const common = {
-          spawn: spawnFn,
+        if (!Array.isArray(a.partRoots) || a.partRoots.length === 0)
+          return { ok: false, error: "schedule has no part roots — re-mine the genesis (the fast proof needs them)" };
+        const proof = await parallelProofFast({
+          spawn: async () => {
+            const w = new Worker(chrome.runtime.getURL("chunk-worker.js"));
+            return {
+              postMessage: (m) => w.postMessage(m),
+              set onmessage(f) { w.onmessage = f; },
+              set onerror(f) { w.onerror = f; },
+              terminate: () => w.terminate(),
+            };
+          },
           workerUrl: chrome.runtime.getURL("chunk-worker.js"),
           xpub: a.xpub, width: a.width, leafIndex: a.leafIndex,
           partLeaves: a.partLeaves, cap: a.cap,
+          partRoots: a.partRoots, root: a.root,
+          fineSplit: a.fineSplit ?? 8,
           // THE PROGRESS LAW: the fan-out's leaf counts drive the bar.
           onProgress: (done, total) => {
             try { chrome.runtime.sendMessage({ kind: "proof-progress", done, total }).catch?.(() => {}); } catch {}
@@ -148,14 +153,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           onStage: (name) => {
             try { chrome.runtime.sendMessage({ kind: "proof-stage", stage: name }).catch?.(() => {}); } catch {}
           },
-        };
-        const proof = useFast
-          ? await parallelProofFast({
-              ...common,
-              partRoots: a.partRoots, root: a.root,
-              fineSplit: a.fineSplit ?? 8,
-            })
-          : await parallelProof(common);
+        });
         // the vanilla proof is plain JSON: { leafIndex, siblings }
         return { ok: true, proof };
       }

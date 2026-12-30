@@ -2,8 +2,7 @@
 
 The Succession protocol's reference browser extension — a Chrome/Firefox
 (MV3) wallet that creates, funds, deploys, signs for, and scrapes a
-Succession wallet on an EVM chain, with hardware-ledger support (currently
-dormant; see below).
+Succession wallet on an EVM chain.
 
 It is the reference client for
 [`succession-library-js`](https://github.com/kayagoban/succession-library-js),
@@ -80,14 +79,6 @@ npm run build   # then load dist/ unpacked
 | `build.mjs` | Bundles `src/` + `public/` → `dist/` (esbuild) |
 | `test-esbuild.mjs` | Builds the test bundle (`test-bundle/`) used by the bundle-consuming nets |
 | `bundle-stamp.mjs` | Source-stamp computation shared by the builder and the gate |
-
-## Ledger lane status
-
-The ledger route handlers and device plumbing are present but **resting**:
-the lane is snipped just after the warning page (the stock Ledger firmware
-cannot produce the serial signatures the protocol requires). The routes
-remain registered and the pages reachable for the resurrection that arrives
-with the custom device application.
 
 ## Licence
 

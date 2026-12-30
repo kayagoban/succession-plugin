@@ -23,7 +23,6 @@
 import { ethers, JsonRpcProvider } from "ethers";
 import { signPending, signMessagePending, scrapePending } from "./pipelines.js";
 import { underfundCheck, serialSignPersonal, serialSignTypedData, makeProofBuilder, VALIDITY_WINDOW_BLOCKS, windowOfJS, MESSAGE_LANE_ROOT, anchorArtifact, makeLeanArtifact, xpubForLane } from "succession-library-js";
-import { FIRST_SIGNER_PATH } from "./screens-internals.js";
 // // @ledgerhq dependency removed (npm audit: it was the sole carrier of every advisory; the ledger lane rests and never bundled it). Re-add on lane resurrection.
 // import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
 import { getRpc, CHAIN_ID, WALLET, FAMILY, REGISTRY } from "./mode.js";
@@ -141,10 +140,11 @@ function confirmMode(pc) {
         if (!storedNow) { el.textContent = "? (no wallet of record)"; return; }
         const p = new ethers.JsonRpcProvider(await getRpc(), CHAIN_ID, { staticNetwork: true });
         const bh = BigInt(await p.call({ to: storedNow, data: new ethers.Interface([
-          "function deployHeight() view returns (uint64)",
-        ]).encodeFunctionData("deployHeight", []) }));
+          "function scheduleOrigin() view returns (uint64)",
+        ]).encodeFunctionData("scheduleOrigin", []) }));
         const w = windowOfJS(pc.height, Number(bh), VALIDITY_WINDOW_BLOCKS);
-        el.textContent = `${w} (key m/44'/60'/23571113'/0/${w})`;
+        const h = Number(bh) + w * VALIDITY_WINDOW_BLOCKS; // the window's first block — the leaf path segment
+        el.textContent = `${w} (key m/44'/60'/23571113'/0/${h})`;
       } catch (e) {
         el.textContent = "? (chain read failed)";
       }
@@ -213,7 +213,7 @@ function confirmMode(pc) {
       if (l2) l2.textContent = "waiting…";
       if (l3) l3.textContent = "waiting…"; }
     // Window identity for display (public chain data — safe pre-unlock;
-    // the SECRET loading stays post-Sign inside doSerialSign): deployHeight
+    // the SECRET loading stays post-Sign inside doSerialSign): scheduleOrigin
     // comes from the CONTRACT, not a stored copy.
     (async () => {
       const el = $("winRow");
@@ -228,10 +228,11 @@ function confirmMode(pc) {
         if (!storedNow) { el.textContent = "? (no wallet of record)"; return; }
         const p = new ethers.JsonRpcProvider(await getRpc(), CHAIN_ID, { staticNetwork: true });
         const bh = BigInt(await p.call({ to: storedNow, data: new ethers.Interface([
-          "function deployHeight() view returns (uint64)",
-        ]).encodeFunctionData("deployHeight", []) }));
+          "function scheduleOrigin() view returns (uint64)",
+        ]).encodeFunctionData("scheduleOrigin", []) }));
         const w = windowOfJS(pc.height, Number(bh), VALIDITY_WINDOW_BLOCKS);
-        el.textContent = `${w} (key m/44'/60'/23571113'/0/${w})`;
+        const h = Number(bh) + w * VALIDITY_WINDOW_BLOCKS; // the window's first block — the leaf path segment
+        el.textContent = `${w} (key m/44'/60'/23571113'/0/${h})`;
       } catch (e) {
         el.textContent = "? (chain read failed)";
       }
@@ -487,7 +488,7 @@ chrome.runtime.onMessage.addListener((msg) => {
 // click, same gesture-anchor law as doSign. Loads the schedule artifact
 // from local storage (written at deployment; wallet-of-record gated),
 // restores the software device from the session unlock, derives
-// deployHeight from the artifact, and calls serialSignPersonal. The result
+// scheduleOrigin from the artifact, and calls serialSignPersonal. The result
 // is the ABI-encoded blob string — relayed back to the dapp verbatim.
 async function doSerialSign(pc) {
   const announce = (m) => { try { stage(m); } catch { console.log("[confirm-stage]", m); } };
@@ -499,7 +500,7 @@ async function doSerialSign(pc) {
   // lane is one derivation chain:
   //  mnemonic → firstSigner → Registry.walletOf → wallet (must equal the
   //  wallet of record — the chain itself performs the ownership check)
-  //  → the wallet's deployHeight (the contract's immutable)
+  //  → the wallet's scheduleOrigin (the contract's immutable)
   //  → the mined schedule (stemXpub/width/root) from session.
   // A browser restart loses session — the refusal says re-mine, loudly.
   const DEVICE = await effectiveDevice(CHAIN_ID);
@@ -508,18 +509,21 @@ async function doSerialSign(pc) {
   if (!mnemonic) throw new Error("Wallet secret unavailable — unlock failed or expired; press Sign to retry.");
 
   const p = new ethers.JsonRpcProvider(await getRpc(), CHAIN_ID, { staticNetwork: true });
-  const derivedSigner = await DEVICE.getAddress(FIRST_SIGNER_PATH);
+  // The registry is keyed by the FUNDER key (m/44'/60'/0'/0/0) — the
+  // family-independent recovery entry. The seat height is read from the
+  // wallet (hdPathIndex), not assumed.
+  const funder = await DEVICE.getAddress("44'/60'/0'/0/0");
   const walletOfData = new ethers.Interface([
     "function walletOf(address) view returns (address)",
-  ]).encodeFunctionData("walletOf", [derivedSigner]);
+  ]).encodeFunctionData("walletOf", [funder]);
   const chainWallet = ethers.getAddress("0x" + (await p.call({ to: REGISTRY, data: walletOfData })).slice(26));
   if (chainWallet === ethers.ZeroAddress)
-    throw new Error("The registry holds no wallet for this device's firstSigner — the kingdom is not on the ledger lane.");
+    throw new Error("The registry holds no wallet for this device's funder key — the kingdom is not on the ledger lane.");
   if (chainWallet.toLowerCase() !== stored.toLowerCase())
     throw new Error(`Identity mismatch: the wallet of record is ${stored} but the registry says ${chainWallet} for this device.`);
 
-  const bhData = new ethers.Interface(["function deployHeight() view returns (uint64)"]).encodeFunctionData("deployHeight", []);
-  const deployHeight = Number(BigInt(await p.call({ to: stored, data: bhData })));
+  const bhData = new ethers.Interface(["function scheduleOrigin() view returns (uint64)"]).encodeFunctionData("scheduleOrigin", []);
+  const scheduleOrigin = Number(BigInt(await p.call({ to: stored, data: bhData })));
 
   // THE ONLY MEMORY, THREE COPIES, ONE WRITER: local working copy (mine-
   // authored), the write-once shadow (origin — read ONLY when the working
@@ -767,11 +771,11 @@ async function doSerialSign(pc) {
   const { encoded } = pc.typedData
     ? await serialSignTypedData(
         { typedData: pc.typedData, height: pc.height },
-        signCfg, announce, DEVICE, minedSchedule, deployHeight, VALIDITY_WINDOW_BLOCKS, buildProof,
+        signCfg, announce, DEVICE, minedSchedule, scheduleOrigin, VALIDITY_WINDOW_BLOCKS, buildProof,
       )
     : await serialSignPersonal(
         { messageHex: pc.messageHex, height: pc.height },
-        signCfg, announce, DEVICE, minedSchedule, deployHeight, VALIDITY_WINDOW_BLOCKS, buildProof,
+        signCfg, announce, DEVICE, minedSchedule, scheduleOrigin, VALIDITY_WINDOW_BLOCKS, buildProof,
       );
   announce("blob assembled and signed ✓");
   // THE SIGN TIMELINE SUMMARY (: click → signing,

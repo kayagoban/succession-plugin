@@ -9,7 +9,7 @@
 // document.body.innerHTML (the invariant screens.js keeps; these views are
 // the body-painters the lane pages delegate to).
 
-import { trace, $, FIRST_SIGNER_PATH, NET_NAME } from "./screens-internals.js";
+import { trace, $, FAMILY_STEM, NET_NAME } from "./screens-internals.js";
 
 // ---------------------------------------------------------------------------
 // VIEW: the tx-acceptance table + Sign/Cancel latch
@@ -24,7 +24,7 @@ import { trace, $, FIRST_SIGNER_PATH, NET_NAME } from "./screens-internals.js";
 export function viewTxAcceptance(opts = {}) {
   trace("viewTxAcceptance");
   const fmtEth4 = (wei) => (Number(wei) / 1e18).toFixed(4) + " ETH";
-  const firstSignerPath = opts.firstSignerPath || FIRST_SIGNER_PATH;
+  const firstSignerPath = opts.firstSignerPath || `${FAMILY_STEM}<hdPathIndex>`;
   const firstSigner = opts.firstSigner || "";
   const firstSignerVal = firstSigner ? `${firstSignerPath} → ${firstSigner}` : `${firstSignerPath} → (deriving…)`;
   const rows = opts.rows || [];

@@ -26,6 +26,8 @@ export async function deployWalletPending(opts, cfg, log, DEVICE) {
   const data = REGISTRY_IFACE.encodeFunctionData("createWallet", [
     opts.firstSigner,
     BigInt(opts.stipend ?? opts.stipendWei ?? 0n),
+    Number(opts.hdPathIndex ?? opts.deploySeat ?? 0),
+    Number(opts.scheduleOrigin ?? 0),
     Number(opts.validityWindow ?? 0),
     BigInt(opts.schedule?.width ?? opts.scheduleWidth ?? 0),
     opts.schedule?.root ?? opts.scheduleRoot ?? ethers.ZeroHash,
@@ -180,7 +182,7 @@ export async function signPending(pc, cfg, log, finish, DEVICE) {
   const kingAddr = crown;
 
   // Stage 2 — who succeeds? The heir is device-derived, never stored (derive, never store).
-  const heirAddr = await deriveHeir(DEVICE, cfg, index, log);
+  const heirAddr = await deriveHeir(DEVICE, cfg, index, log, provider);
 
   // Stage 3 — what do we sign? transact calldata + fee/nonce + gas estimate.
   const draft = await draftCrownTx(provider, cfg, pc, kingAddr, heirAddr, log);
@@ -214,11 +216,14 @@ export async function readAndVerifyKingdom(provider, cfg, log, DEVICE) {
   return { crown, hdPathIndex: index };
 }
 
-// Stage 2: derive the heir (successor signer) from the device — index+1
-// on the current signer lane.: derived at runtime, never stored.
-export async function deriveHeir(DEVICE, cfg, index, log) {
-  const heirAddr = await DEVICE.getAddress(`${cfg.FAMILY}${index + 1}`);
-  log(`heir: ${heirAddr}`);
+// Stage 2: derive the heir (successor signer) from the device — the seat at
+// the NEXT block's height (the block clock names the seat; index+1 would be a
+// reuse of the old ordinal arithmetic, not a fresh seat). Derived at runtime,
+// never stored.
+export async function deriveHeir(DEVICE, cfg, index, log, provider) {
+  const nextBlock = (await provider.getBlockNumber()) + 1;
+  const heirAddr = await DEVICE.getAddress(`${cfg.FAMILY}${nextBlock}`);
+  log(`heir: ${heirAddr} (seat ${nextBlock})`);
   return heirAddr;
 }
 

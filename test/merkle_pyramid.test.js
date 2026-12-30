@@ -29,6 +29,8 @@ import {
 } from "succession-library-js";
 
 const MNEMONIC = Mnemonic.fromEntropy("0x" + "11".repeat(16)).phrase;
+const ORIGIN = 1000;
+const VW = 4;
 const XPUB = xpubForLane(MNEMONIC, MESSAGE_LANE_ROOT);
 
 // Node-side worker: the vanilla part protocol { id, xpub, partIndex, partSize }
@@ -44,7 +46,7 @@ const { parentPort } = require("node:worker_threads");
   parentPort.on("message", async (msg) => {
     try {
       const startIdx = msg.partIndex * msg.partSize;
-      const r = await foldRange({ xpub: msg.xpub, startIdx, endIdx: startIdx + msg.partSize });
+      const r = await foldRange({ xpub: msg.xpub, startIdx, endIdx: startIdx + msg.partSize, scheduleOrigin: msg.scheduleOrigin, validityWindow: msg.validityWindow });
       parentPort.postMessage({ id: msg.id, ok: true, root: r.root });
     } catch (e) {
       parentPort.postMessage({ id: msg.id, ok: false, error: e.message });
@@ -56,16 +58,16 @@ const nodeSpawn = nodeWorkerSpawner(workerPath);
 
 test("PC1: coordinator folds width 512 == in-thread fold", async () => {
   const W = 512;
-  const solo = foldCoordinatorInThread({ xpub: XPUB, width: W, partLeaves: 64 });
-  const got = await foldCoordinator({ spawn: nodeSpawn, xpub: XPUB, width: W, partLeaves: 64, cap: 4 });
+  const solo = foldCoordinatorInThread({ xpub: XPUB, width: W, partLeaves: 64, scheduleOrigin: ORIGIN, validityWindow: VW });
+  const got = await foldCoordinator({ spawn: nodeSpawn, xpub: XPUB, width: W, partLeaves: 64, cap: 4, scheduleOrigin: ORIGIN, validityWindow: VW });
   assert.equal(got.root, solo.root, "coordinator root == in-thread root");
   assert.equal(got.width, W, "width");
 });
 
 test("PC2: width 2048 through waves == in-thread oracle", async () => {
   const W = 2048;
-  const solo = foldCoordinatorInThread({ xpub: XPUB, width: W, partLeaves: 64 });
-  const got = await foldCoordinator({ spawn: nodeSpawn, xpub: XPUB, width: W, partLeaves: 64, cap: 4 });
+  const solo = foldCoordinatorInThread({ xpub: XPUB, width: W, partLeaves: 64, scheduleOrigin: ORIGIN, validityWindow: VW });
+  const got = await foldCoordinator({ spawn: nodeSpawn, xpub: XPUB, width: W, partLeaves: 64, cap: 4, scheduleOrigin: ORIGIN, validityWindow: VW });
   assert.equal(got.root, solo.root, "coordinator root == oracle root (waved)");
   assert.equal(got.width, W, "width");
 });
@@ -81,7 +83,7 @@ test("PC3: the cap is honored — the pool holds cap workers, not one per part",
     return w;
   };
   const W = 512;
-  await foldCoordinator({ spawn: countingSpawn, xpub: XPUB, width: W, partLeaves: 32, cap: 3 });
+  await foldCoordinator({ spawn: countingSpawn, xpub: XPUB, width: W, partLeaves: 32, cap: 3, scheduleOrigin: ORIGIN, validityWindow: VW });
   assert.equal(spawns, 3, "the persistent pool spawned cap workers, not one per part");
   assert.ok(maxLive <= 3, `live workers peaked at ${maxLive}, cap was 3`);
 });
@@ -98,7 +100,7 @@ test("PC4a: worker ERROR is loud — the coordinator rejects, naming the part", 
     return w;
   };
   await assert.rejects(
-    () => foldCoordinator({ spawn: poisoningSpawn, xpub: XPUB, width: W, partLeaves: 256, cap: 2 }),
+    () => foldCoordinator({ spawn: poisoningSpawn, xpub: XPUB, width: W, partLeaves: 256, cap: 2, scheduleOrigin: ORIGIN, validityWindow: VW }),
     /part 2 failed/,
     "a failed part must reject the whole fold, loudly"
   );
@@ -111,7 +113,7 @@ test("PC4b: DISHONEST DATA is NOT detectable by the coordinator — the boundary
   // live serialRoot), not here.
   const W = 1024;
   const IMPOSTOR_XPUB = xpubForLane(Mnemonic.fromEntropy("0x" + "22".repeat(16)).phrase, MESSAGE_LANE_ROOT);
-  const honest = await foldCoordinator({ spawn: nodeSpawn, xpub: XPUB, width: W, partLeaves: 256, cap: 2 });
+  const honest = await foldCoordinator({ spawn: nodeSpawn, xpub: XPUB, width: W, partLeaves: 256, cap: 2, scheduleOrigin: ORIGIN, validityWindow: VW });
   const poisoningSpawn = async () => {
     const w = await nodeSpawn();
     const origPost = w.postMessage.bind(w);
@@ -121,9 +123,9 @@ test("PC4b: DISHONEST DATA is NOT detectable by the coordinator — the boundary
     };
     return w;
   };
-  const poisoned = await foldCoordinator({ spawn: poisoningSpawn, xpub: XPUB, width: W, partLeaves: 256, cap: 2 });
+  const poisoned = await foldCoordinator({ spawn: poisoningSpawn, xpub: XPUB, width: W, partLeaves: 256, cap: 2, scheduleOrigin: ORIGIN, validityWindow: VW });
   assert.notEqual(poisoned.root, honest.root, "hijacked derivation yields a DIFFERENT root silently");
   // the honest control: a second clean run matches the first
-  const clean = await foldCoordinator({ spawn: nodeSpawn, xpub: XPUB, width: W, partLeaves: 256, cap: 2 });
+  const clean = await foldCoordinator({ spawn: nodeSpawn, xpub: XPUB, width: W, partLeaves: 256, cap: 2, scheduleOrigin: ORIGIN, validityWindow: VW });
   assert.equal(clean.root, honest.root, "clean re-run matches (control case)");
 });

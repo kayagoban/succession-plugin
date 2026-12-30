@@ -35,6 +35,8 @@ import {
 } from "succession-library-js";
 
 const MNEMONIC = Mnemonic.fromEntropy("0x" + "11".repeat(16)).phrase;
+const ORIGIN = 1000;
+const VW = 4;
 const XPUB = xpubForLane(MNEMONIC, MESSAGE_LANE_ROOT);
 const LIB_URL = import.meta.resolve("succession-library-js");
 
@@ -48,7 +50,7 @@ const { parentPort } = require("node:worker_threads");
   parentPort.on("message", async (msg) => {
     try {
       const startIdx = msg.partIndex * msg.partSize;
-      const r = await foldRange({ xpub: msg.xpub, startIdx, endIdx: startIdx + msg.partSize });
+      const r = await foldRange({ xpub: msg.xpub, startIdx, endIdx: startIdx + msg.partSize, scheduleOrigin: msg.scheduleOrigin, validityWindow: msg.validityWindow });
       parentPort.postMessage({ id: msg.id, ok: true, root: r.root });
     } catch (e) { parentPort.postMessage({ id: msg.id, ok: false, error: e.message }); }
   });
@@ -57,16 +59,17 @@ const { parentPort } = require("node:worker_threads");
 const spawn = nodeWorkerSpawner(workerPath);
 
 const family = HDNodeWallet.fromExtendedKey(XPUB).deriveChild(0);
-const addrAt = (i) => family.deriveChild(i).address;
+const addrAt = (i) => family.deriveChild(ORIGIN + i * VW).address;
 
 test("P1: parallelProof's siblings == serialProof's siblings bit-for-bit (width 32 and 64)", async () => {
   for (const W of [32, 64]) {
     const root = merkleRoot(addrAt, W);
-    const lean = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub: XPUB, width: W, root });
+    const lean = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub: XPUB, width: W, root, scheduleOrigin: ORIGIN, validityWindow: VW });
     for (const leafIndex of [0, 1, 29, W - 1]) {
       const serial = serialProof(lean, leafIndex);
       const parallel = await parallelProof({
         spawn, workerUrl: workerPath, xpub: XPUB, width: W, leafIndex, partLeaves: 8, cap: 4,
+        scheduleOrigin: ORIGIN, validityWindow: VW,
       });
       assert.equal(parallel.leafIndex, serial.leafIndex, `w${W} leaf ${leafIndex} leafIndex`);
       assert.deepEqual(parallel.siblings.map(String), serial.siblings.map(String),
@@ -79,29 +82,29 @@ test("P2: the seal — a corrupted root makes the proof refuse loudly", async ()
   const W = 32;
   const root = merkleRoot(addrAt, W);
   const poisoned = "0x" + "de".repeat(32);
-  const leanBad = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub: XPUB, width: W, root: poisoned });
+  const leanBad = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub: XPUB, width: W, root: poisoned, scheduleOrigin: ORIGIN, validityWindow: VW });
   assert.throws(() => serialProof(leanBad, 5), /lands on .* not root/);
   // parallelProof's path is the slice path; the same seal applies to its
   // own answer when verified against the honest root
-  const p = await parallelProof({ spawn, workerUrl: workerPath, xpub: XPUB, width: W, leafIndex: 5, partLeaves: 8, cap: 4 });
+  const p = await parallelProof({ spawn, workerUrl: workerPath, xpub: XPUB, width: W, leafIndex: 5, partLeaves: 8, cap: 4, scheduleOrigin: ORIGIN, validityWindow: VW });
   assert.equal(p.siblings.length, Math.log2(W));
 });
 
 test("P3: parallelProof's blob == the serial blob, and the encoded ABI is identical", async () => {
   const W = 32;
   const root = merkleRoot(addrAt, W);
-  const lean = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub: XPUB, width: W, root });
+  const lean = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub: XPUB, width: W, root, scheduleOrigin: ORIGIN, validityWindow: VW });
   const leafIndex = 29;
   const window = leafIndex;
 
   const serial = serialProof(lean, leafIndex);
-  const parallel = await parallelProof({ spawn, workerUrl: workerPath, xpub: XPUB, width: W, leafIndex, partLeaves: 8, cap: 4 });
+  const parallel = await parallelProof({ spawn, workerUrl: workerPath, xpub: XPUB, width: W, leafIndex, partLeaves: 8, cap: 4, scheduleOrigin: ORIGIN, validityWindow: VW });
 
   const serialKey = leanLeafAddress(lean, window);
   const messageHash = ethers.keccak256(ethers.toUtf8Bytes("parallel proof P3"));
   const digest = serialDigestJS(12345, messageHash);
   const rootWallet = HDNodeWallet.fromSeed(Mnemonic.fromPhrase(MNEMONIC).computeSeed());
-  const signingKey = new ethers.SigningKey(rootWallet.derivePath(`${MESSAGE_LANE_ROOT}${window}`).privateKey);
+  const signingKey = new ethers.SigningKey(rootWallet.derivePath(`${MESSAGE_LANE_ROOT}${ORIGIN + window * VW}`).privateKey);
   const signature = signingKey.sign(digest).serialized;
 
   const abi = ethers.AbiCoder.defaultAbiCoder();
@@ -121,7 +124,7 @@ test("P3: parallelProof's blob == the serial blob, and the encoded ABI is identi
 const SWAP_LEAN = (() => {
   const W = 32;
   const root = merkleRoot(addrAt, W);
-  return makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub: XPUB, width: W, root });
+  return makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub: XPUB, width: W, root, scheduleOrigin: ORIGIN, validityWindow: VW });
 })();
 
 function swapShim(liveRoot, blockNumber, maxAhead) {
@@ -163,7 +166,7 @@ test("P5: serialSignPersonal with a makeProofBuilder builder == the serial path 
 
   const serialRes = await serialSignPersonal(pc, cfg, log, device, artifact, deployment, vw);
 
-  const buildProof = makeProofBuilder({ spawn, workerUrl: workerPath, partLeaves: 8, cap: 4 });
+  const buildProof = makeProofBuilder({ spawn, workerUrl: workerPath, partLeaves: 8, cap: 4, scheduleOrigin: ORIGIN, validityWindow: VW });
   const parallelRes = await serialSignPersonal(pc, cfg, log, device, artifact, deployment, vw, buildProof);
 
   assert.equal(parallelRes.encoded, serialRes.encoded, "the pool-assembled blob is bit-for-bit the serial blob");
@@ -189,7 +192,7 @@ test("P6: cfg.onProgress phases in order, proof carries a real fraction", async 
     MNEMONIC, provider,
     onProgress: (e) => events.push(e),
   };
-  const buildProof = makeProofBuilder({ spawn, workerUrl: workerPath, partLeaves: 8, cap: 4 });
+  const buildProof = makeProofBuilder({ spawn, workerUrl: workerPath, partLeaves: 8, cap: 4, scheduleOrigin: ORIGIN, validityWindow: VW });
   await serialSignPersonal({ messageHex, height }, cfg, () => {}, device, artifact, deployment, vw, buildProof);
 
   const phases = events.map((e) => e.phase);
@@ -215,14 +218,14 @@ test("P7: the fan-out's part roots are the mine's own — foldCoordinator.partRo
   const W = 128;
   const root = merkleRoot(addrAt, W);
   // the mine: foldCoordinator with partLeaves 8 => 16 part roots
-  const mined = await foldCoordinator({ spawn, workerUrl: workerPath, xpub: XPUB, width: W, partLeaves: 8, cap: 4 });
+  const mined = await foldCoordinator({ spawn, workerUrl: workerPath, xpub: XPUB, width: W, partLeaves: 8, cap: 4, scheduleOrigin: ORIGIN, validityWindow: VW });
   assert.equal(mined.partRoots.length, 16, "one part root per 8-leaf part");
   assert.equal(mined.root, root, "the mine's root is the OZ tree's root");
   assert.equal(merkle_foldPartRoots(mined.partRoots), root, "the part roots fold to the root");
 
   // the proof's parts are the same part roots: a proof fanned at the same
   // partLeaves reads them, and the answer equals the serial proof
-  const lean = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub: XPUB, width: W, root });
-  const p = await parallelProof({ spawn, workerUrl: workerPath, xpub: XPUB, width: W, leafIndex: 37, partLeaves: 8, cap: 4 });
+  const lean = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub: XPUB, width: W, root, scheduleOrigin: ORIGIN, validityWindow: VW });
+  const p = await parallelProof({ spawn, workerUrl: workerPath, xpub: XPUB, width: W, leafIndex: 37, partLeaves: 8, cap: 4, scheduleOrigin: ORIGIN, validityWindow: VW });
   assert.deepEqual(p.siblings.map(String), serialProof(lean, 37).siblings.map(String));
 });

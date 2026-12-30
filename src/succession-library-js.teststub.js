@@ -63,9 +63,9 @@ export const xpubForLane = (_mnemonic, _laneRoot) => "xpub" + "1".repeat(20);
 // upgrades bare-triple artifacts to lean; the teststub mirrors the exports
 // the real library provides. The stub makeLeanArtifact stamps kind only —
 // geometry assertions live in the real lib's own nets.
-export const makeLeanArtifact = ({ lane, stemXpub, width, root }) => ({
+export const makeLeanArtifact = ({ lane, stemXpub, width, root, scheduleOrigin, validityWindow }) => ({
   version: 1, kind: "lean", lane: lane ?? "m/test", stemXpub, width: Number(width),
-  root: String(root), deployHeight: null,
+  root: String(root), scheduleOrigin: scheduleOrigin ?? null, validityWindow: validityWindow ?? null,
 });
 
 // THE FOLD SEAM: the plugin consumes the library's fold

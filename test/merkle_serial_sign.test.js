@@ -44,7 +44,8 @@ const vectors = JSON.parse(readFileSync(join(here, "merkle-vectors.json"), "utf8
 // ---- fixture: an 8-window schedule from a known mnemonic -----------------
 const FIXTURE_MNEMONIC = Mnemonic.fromEntropy("0x" + "11".repeat(16)).phrase;
 const FIXTURE_COUNT = 8;
-const fixtureAddresses = deriveScheduleAddressesFromMnemonic(FIXTURE_MNEMONIC, FIXTURE_COUNT, MESSAGE_LANE_ROOT)
+const ORIGIN = 1000;
+const fixtureAddresses = deriveScheduleAddressesFromMnemonic(FIXTURE_MNEMONIC, FIXTURE_COUNT, MESSAGE_LANE_ROOT, { scheduleOrigin: ORIGIN, validityWindow: VALIDITY_WINDOW_BLOCKS })
   .map((a) => a.address);
 
 // the vanilla tree for the fixture: leafAt takes leafIndex (0-based) and
@@ -54,10 +55,11 @@ const leafHashAt = (i) => merkleLeafHash(fixtureAddresses[i]);
 const root = merkleRoot(addrAt, FIXTURE_COUNT);
 
 const stemXpub = HDNodeWallet.fromSeed(Mnemonic.fromPhrase(FIXTURE_MNEMONIC).computeSeed())
-  .derivePath("m/44'/60'/23571113'").neuter().extendedKey;
+  .derivePath("m/44'/60'/23571113'/0'").neuter().extendedKey;
 
 const artifact = makeLeanArtifact({
   lane: MESSAGE_LANE_ROOT, stemXpub, width: FIXTURE_COUNT, root,
+  scheduleOrigin: ORIGIN, validityWindow: VALIDITY_WINDOW_BLOCKS,
 });
 
 const BIRTH_HEIGHT = 1000;
@@ -163,7 +165,7 @@ test("S4: ceiling refusal happens BEFORE the device is consulted", async () => {
   assert.equal(device.consulted, 0, "a doomed height must never reach the device");
 });
 
-test("S5: lower-bound refusal — height before deployHeight", () => {
+test("S5: lower-bound refusal — height before scheduleOrigin", () => {
   assert.throws(() => {
     const bh = BigInt(BIRTH_HEIGHT);
     if (BigInt(BIRTH_HEIGHT - 10) < bh) throw new Error("predates the schedule");
@@ -173,10 +175,10 @@ test("S5: lower-bound refusal — height before deployHeight", () => {
 test("S6: artifact/mnemonic agreement — a corrupted artifact is refused", () => {
   // a lean artifact's key is derived, never stored — the agreement check is
   // the derived address itself. A corrupted root is refused by the anchor.
-  const freshKey = deriveScheduleAddressesFromMnemonic(FIXTURE_MNEMONIC, 6, MESSAGE_LANE_ROOT).at(-1).address;
+  const freshKey = deriveScheduleAddressesFromMnemonic(FIXTURE_MNEMONIC, 6, MESSAGE_LANE_ROOT, { scheduleOrigin: ORIGIN, validityWindow: VALIDITY_WINDOW_BLOCKS }).at(-1).address;
   assert.equal(freshKey.toLowerCase(), fixtureAddresses[5].toLowerCase());
   const corruptRoot = "0x" + "de".repeat(32);
-  const corrupt = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub, width: 8, root: corruptRoot });
+  const corrupt = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub, width: 8, root: corruptRoot, scheduleOrigin: ORIGIN, validityWindow: VALIDITY_WINDOW_BLOCKS });
   assert.notEqual(corrupt.root.toLowerCase(), root.toLowerCase(),
     "the corruption must be detectable by the same check the pipeline runs (root == live)");
 });
@@ -206,5 +208,5 @@ test("S8: signature verifies — recover(digest) == the window's serialKey", asy
   assert.equal(addr.toLowerCase(), blob.serialKey.toLowerCase(),
     "the blob's key must be the key that signed — and it is the MESSAGE-LANE key, not the crown");
   assert.ok(blob.serialKey.toLowerCase() !== (await device.getAddress("44'/60'/235711'/0/5")).toLowerCase());
-  assert.equal(blob.serialKey, (await device.getAddress(`${MESSAGE_LANE_ROOT}5`)));
+  assert.equal(blob.serialKey, (await device.getAddress(`${MESSAGE_LANE_ROOT}${BIRTH_HEIGHT + 5 * VW}`)));
 });

@@ -32,7 +32,7 @@
 // the screens, not the decision.
 
 import { getRpc, getCurrentWallet, CHAIN_ID, WALLET, FAMILY, SEPOLIA_SETUP_KEY, REGISTRY } from "./mode.js";
-import { mineSchedule, mineFromXpub, xpubForLane, makeLeanArtifact, STIPEND_WEI, VALIDITY_WINDOW_BLOCKS, MAX_HEIGHT_AHEAD_BLOCKS, MESSAGE_LANE_ROOT } from "succession-library-js";
+import { mineSchedule, mineFromXpub, xpubForLane, makeLeanArtifact, STIPEND_WEI, VALIDITY_WINDOW_BLOCKS, MAX_HEIGHT_AHEAD_BLOCKS, MESSAGE_LANE_ROOT, windowStartJS } from "succession-library-js";
 import { REGISTRY_IFACE } from "./abi.js";
 import { ethers, JsonRpcProvider } from "ethers";
 import { createSoftwareWallet, loadMnemonic } from "./keystore.js";
@@ -42,7 +42,7 @@ import { obslog } from "./obs.js";
 import { wizButtons } from "./pagekit.js";
 // // @ledgerhq dependency removed (npm audit: it was the sole carrier of every advisory; the ledger lane rests and never bundled it). Re-add on lane resurrection.
 // import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
-import { $, trace, FIRST_SIGNER_PATH, NET_NAME } from "./screens-internals.js";
+import { $, trace, NET_NAME } from "./screens-internals.js";
 import { viewGenesisPending, viewTxAcceptance } from "./views.js";
 import { foldCoordinator, makeLeanArtifactFast } from "succession-library-js";
 
@@ -461,7 +461,7 @@ export function endInPageMine(signal) {
   if (ACTIVE_MINE_ABORT && ACTIVE_MINE_ABORT.signal === signal) ACTIVE_MINE_ABORT = null;
 }
 
-async function workerMine({ oracle, mnemonic, xpub, count, onProgress }) {
+async function workerMine({ oracle, mnemonic, xpub, count, scheduleOrigin, onProgress }) {
   // THE DIVISION THE COLLEAGUE DREW: "promises are for input."
   // The ARTIFACT is input — it rides the promise back to the view, as
   // always. The KILL is an act, not a message — it goes through
@@ -478,7 +478,8 @@ async function workerMine({ oracle, mnemonic, xpub, count, onProgress }) {
     };
     w.onerror = (ev) => { w.terminate(); if (ACTIVE_MINER === w) ACTIVE_MINER = null; reject(new Error(ev.message || "mine worker error")); };
   });
-  w.postMessage({ rpc: await getRpc(), chainId: CHAIN_ID, oracle, mnemonic, xpub, count });
+  w.postMessage({ rpc: await getRpc(), chainId: CHAIN_ID, oracle, mnemonic, xpub, count,
+    scheduleOrigin, validityWindow: VALIDITY_WINDOW_BLOCKS });
   return promise;
 }
 
@@ -510,7 +511,7 @@ export const PYRAMID_THRESHOLD = 54000; // 1 month at the Sepolia cadence
 // across the cores, the coordinator merges the summits in log levels.
 export const MINE_PART_LEAVES = 2048;
 
-async function pyramidMine({ xpub, count, partLeaves, onProgress }) {
+async function pyramidMine({ xpub, count, partLeaves, scheduleOrigin, onProgress }) {
   // THE PROGRESS BRIDGE (v2 — first rig lesson): parts can number
   // in the thousands now (the parallel slice), and one part can number in
   // the millions (the old binary-expansion dispatch). So progress reports
@@ -537,6 +538,7 @@ async function pyramidMine({ xpub, count, partLeaves, onProgress }) {
       };
     },
     xpub, width: count, partLeaves,
+    scheduleOrigin, validityWindow: VALIDITY_WINDOW_BLOCKS,
     cap: 8,
     onSummit,
   });
@@ -565,6 +567,7 @@ async function pyramidMine({ xpub, count, partLeaves, onProgress }) {
   return makeLeanArtifactFast({
     stemXpub: xpub, width: result.width, root: result.root,
     partSize: result.partSize, partRoots: result.partRoots,
+    scheduleOrigin, validityWindow: VALIDITY_WINDOW_BLOCKS,
   });
 }
 
@@ -587,11 +590,13 @@ async function defaultMine(args) {
   // (the one-caller); a mnemonic rides the classic mineSchedule.
   if (args.xpub) {
     return mineFromXpub(await makeRpcProvider(), args.oracle, args.xpub, {
-      count: args.count, onProgress: args.onProgress,
+      count: args.count, scheduleOrigin: args.scheduleOrigin,
+      validityWindow: VALIDITY_WINDOW_BLOCKS, onProgress: args.onProgress,
     });
   }
   return mineSchedule(await makeRpcProvider(), args.oracle, args.mnemonic, {
-    count: args.count, onProgress: args.onProgress,
+    count: args.count, scheduleOrigin: args.scheduleOrigin,
+    validityWindow: VALIDITY_WINDOW_BLOCKS, onProgress: args.onProgress,
   });
 }
 
@@ -633,11 +638,16 @@ export function renderGenesisPending(onNext, onCancel, opts = {}) {
     note: "Your wallet is being prepared. 4 years' worth of signing addresses will be mined and folded into a single cryptographic commitment.",
     runMine: async (onProgress) => {
       const mine = opts.mine || defaultMine;
+      // THE SCHEDULE'S ORIGIN IS READ ONCE, HERE: the block the schedule
+      // begins (window i starts at scheduleOrigin + i*validityWindow). It
+      // must ride the mined artifact and be passed exactly to createWallet.
+      const scheduleOrigin = opts.scheduleOrigin ?? await (await makeRpcProvider()).getBlockNumber();
       return mine({
         oracle: opts.oracle || COMPUTE_ROOT_ADDRESS,
         mnemonic: opts.mnemonic,
         xpub,
         count,
+        scheduleOrigin,
         forcedPyramid,   // rehearsal only — see the count comment above
         onProgress,
       });
@@ -700,7 +710,8 @@ export function renderWalletFunding(onNext, onCancel, opts = {}) {
       // the deployment tx: createWallet with the REAL mined schedule.
       const data = REGISTRY_IFACE.encodeFunctionData("createWallet", [
         opts.firstSigner || "0x" + "11".repeat(20),
-        BigInt(STIPEND_WEI), VALIDITY_WINDOW_BLOCKS, opts.scheduleWidth || 12600,
+        BigInt(STIPEND_WEI), Number(opts.hdPathIndex ?? 0), Number(opts.scheduleOrigin ?? 0),
+        VALIDITY_WINDOW_BLOCKS, opts.scheduleWidth || 12600,
         opts.scheduleRoot || ethers.ZeroHash, MAX_HEIGHT_AHEAD_BLOCKS,
       ]);
       const est = await p.estimateGas({ from: funder, to: REGISTRY, data, value: bal });
@@ -741,7 +752,9 @@ export function renderTxAcceptance(onSign, onCancel, opts = {}) {
   const rows = [
     ["target", `SuccessionRegistry (${REGISTRY})`],
     ["call", "createWallet()"],
-    ["firstSigner", `${FIRST_SIGNER_PATH} → (deriving…)`],
+    ["firstSigner", `${FAMILY}<hdPathIndex> → (deriving…)`],
+    ["hdPathIndex", `${opts.hdPathIndex ?? "(read at sign)"} — the block the client read`],
+    ["scheduleOrigin", `${opts.scheduleOrigin ?? "(from the mine)"}`],
     ["funding (msg.value)", `${amountEth} ETH`],
     ["stipend", fmtEth4(STIPEND_WEI)],
     ["validityWindow", `${VALIDITY_WINDOW_BLOCKS} blocks`],
@@ -758,10 +771,16 @@ export function renderTxAcceptance(onSign, onCancel, opts = {}) {
     note: "These are the values that will be submitted. Sign authorises the device to sign and the wallet to be deployed.",
     onSign: async () => {
       const dev = await effectiveDevice(CHAIN_ID);
-      const addr = await dev.getAddress(FIRST_SIGNER_PATH);
+      // THE BLOCK CLOCK NAMES THE SEAT: read the current block (x), derive
+      // the first signer at m/44'/60'/235711'/0/<x>, hand both to createWallet.
+      const hdPathIndex = opts.hdPathIndex ?? await (await makeRpcProvider()).getBlockNumber();
+      const firstSignerPath = `${FAMILY}${hdPathIndex}`;
+      const addr = await dev.getAddress(firstSignerPath);
       const row = document.querySelector('[data-k="firstSigner"]');
-      if (row) row.textContent = `${FIRST_SIGNER_PATH} → ${addr}`;
-      opts.firstSigner = addr; opts.firstSignerPath = FIRST_SIGNER_PATH;
+      if (row) row.textContent = `${firstSignerPath} → ${addr}`;
+      opts.firstSigner = addr; opts.firstSignerPath = firstSignerPath;
+      opts.hdPathIndex = hdPathIndex;
+      opts.scheduleOrigin = opts.scheduleOrigin ?? opts.schedule?.scheduleOrigin ?? hdPathIndex;
       onSign(opts);
     },
     onCancel,
@@ -1191,7 +1210,7 @@ function ensureBalanceScaffold(lane) {
 // The readout of every public field on SuccessionWallet
 // ): blockchain engineers get the contract's whole state on the
 // balance page. One eth_call per getter, rebuilt on the page's own poll.
-const WALLET_FIELDS = ["signer", "hdPathIndex", "stipend", "deployHeight",
+const WALLET_FIELDS = ["signer", "hdPathIndex", "stipend", "scheduleOrigin",
   "validityWindow", "maxHeightAhead", "serialRoot", "scheduleWidth", "messageSigner"];
 // Shadow: the last text written per field. The poll re-reads every pass;
 // textContent is written only when the value actually changed, so the rows
@@ -1232,7 +1251,7 @@ const FIELD_TIPS = {
   "messageSigner": "The address that signs serial message signatures RIGHT NOW — valid only while its window is current. It changes on its own every validityWindow blocks as the schedule advances (not tied to hdPathIndex).",
   "hdPathIndex": "Which key in the schedule is currently in charge (0 = the first). Advances one step per window.",
   "stipend": "The per-action allowance the contract pays from its own balance, so schedule signatures never need ETH of their own.",
-  "deployHeight": "The block the wallet was created at. Every schedule window is counted from here.",
+  "scheduleOrigin": "The block the wallet was created at. Every schedule window is counted from here.",
   "validityWindow": "How long each signing key is valid: one window, one key. When the window closes the key is retired and the next one takes over.",
   "maxHeightAhead": "Break-glass ceiling: how far into the future a signature may claim to speak. Bounds expiry drift.",
   "serialRoot": "The one-line cryptographic commitment over every address in the schedule. The chain stores only this; the keys stay with you.",
@@ -1267,7 +1286,7 @@ async function fieldRows(myWallet) {
         //  — validity comes from the window clock, not hdPathIndex).
         const hp = document.createElement("div");
         hp.className = "row";
-        hp.innerHTML = `<span style="color:#90ee90;" title="The derivation path of the MESSAGE signer — the key signing serial message signatures in the CURRENT window. Read-only; the window clock advances it every validityWindow blocks.">current valid message signer HDPath</span><span class="v" style="color:#90ee90;" title="m/44'/60'/23571113'/0/<n> — the <n> is the CURRENT window index: (current block − deployHeight) / validityWindow, read from the chain. Distinct from the transaction lane above: messages and transactions speak with different keys of the same schedule."><span class="roller" id="msgHdPathVal"><span class="rollcol"><span class="line">—</span></span></span></span>`;
+        hp.innerHTML = `<span style="color:#90ee90;" title="The derivation path of the MESSAGE signer — the key signing serial message signatures in the CURRENT window. Read-only; the window clock advances it every validityWindow blocks.">current valid message signer HDPath</span><span class="v" style="color:#90ee90;" title="m/44'/60'/23571113'/0/<n> — the <n> is the CURRENT window index: (current block − scheduleOrigin) / validityWindow, read from the chain. Distinct from the transaction lane above: messages and transactions speak with different keys of the same schedule."><span class="roller" id="msgHdPathVal"><span class="rollcol"><span class="line">—</span></span></span></span>`;
         el.insertAdjacentElement("afterend", hp);
       }
       if (name === "signer") {
@@ -1294,16 +1313,16 @@ async function fieldRows(myWallet) {
   // is DERIVED locally on the proven library path: the mnemonic the
   // extension already holds (session, then local) run through the
   // MESSAGE lane at the CURRENT WINDOW index. THE INDEX IS THE PROTOCOL'S
-  // (SerialSigner.sol): windowOf(height) = (height − deployHeight) /
+  // (SerialSigner.sol): windowOf(height) = (height − scheduleOrigin) /
   // validityWindow, and window i's leaf is ordinal i+1 (1-based) — leaf
   // index i, the address at lane path m/44'/60'/23571113'/0/i. All three
-  // inputs are CHAIN READS (the contract's own deployHeight and
+  // inputs are CHAIN READS (the contract's own scheduleOrigin and
   // validityWindow — never the constants; the block height from the same
   // provider), re-read every poll, so the displayed key flips exactly when
   // its window does — every validityWindow blocks — regardless of
   // hdPathIndex (the transaction rotation count, an unrelated clock).
   // Em dash when no mnemonic is in play, like every other unread field.
-  const deriveMsgSigner = async (idx) => {
+  const deriveMsgSigner = async (height) => {
     // a production plugin must never hold on to a mnemonic like this - this
     // calculation is only done for descriptive and education purposes.
     try {
@@ -1311,16 +1330,18 @@ async function fieldRows(myWallet) {
         ?? (await chrome.storage.local.get(["softwareMnemonicLocal"])).softwareMnemonicLocal;
       if (!m) return "—";
       const root = ethers.HDNodeWallet.fromSeed(ethers.Mnemonic.fromPhrase(m).computeSeed());
-      return root.derivePath(`${MESSAGE_LANE_ROOT}${Number(idx)}`).address;
+      // THE BLOCK CLOCK NAMES THE LEAF: window i's leaf is at the window's
+      // first block, windowStart(i) = scheduleOrigin + i*validityWindow.
+      return root.derivePath(`${MESSAGE_LANE_ROOT}${Number(height)}`).address;
     } catch (e) { obslog("popup", "fieldRead", { field: "messageSigner", err: String(e?.message || e) }); return "—"; }
   };
-  // The window clock, from chain truth. deployHeight/validityWindow arrive
+  // The window clock, from chain truth. scheduleOrigin/validityWindow arrive
   // decoded from the field reads below; the height is read fresh.
-  const currentWindowIndex = async (deployHeight, validityWindow) => {
+  const currentWindowIndex = async (scheduleOrigin, validityWindow) => {
     try {
       const p = await makeRpcProvider();
       const now = Number(await p.getBlockNumber());
-      const bh = Number(deployHeight), vw = Number(validityWindow);
+      const bh = Number(scheduleOrigin), vw = Number(validityWindow);
       if (!Number.isFinite(now) || !(bh >= 0) || !(vw > 0)) return null;
       return { idx: Math.floor(Math.max(0, now - bh) / vw), now, bh, vw };
     } catch (e) {
@@ -1353,14 +1374,14 @@ async function fieldRows(myWallet) {
   });
   // THE MESSAGE SIGNER PASS (async — it reads the block height): the
   // index is the WINDOW CLOCK's (the protocol's own law, SerialSigner.sol),
-  // never hdPathIndex: idx = (now − deployHeight) / validityWindow, all
+  // never hdPathIndex: idx = (now − scheduleOrigin) / validityWindow, all
   // three from chain reads this poll landed. Writes the ADDRESS row and
   // its companion MESSAGE-HDPATH row together.
   {
     const node = _fields.nodes["messageSigner"];
     const hp = document.getElementById("msgHdPathVal");
     if (node) {
-      const bh = _fields.shadow["deployHeight"];
+      const bh = _fields.shadow["scheduleOrigin"];
       const vw = _fields.shadow["validityWindow"];
       const clk = (bh != null && vw != null) ? await currentWindowIndex(bh, vw) : null;
       if (clk == null) {
@@ -1370,14 +1391,15 @@ async function fieldRows(myWallet) {
         if (pcol) pcol.innerHTML = `<span class="line">…</span>`;
       } else {
         const idx = clk.idx;
-        const addr = await deriveMsgSigner(idx);
+        const windowHeight = windowStartJS(clk.bh, clk.vw, idx);
+        const addr = await deriveMsgSigner(windowHeight);
         if (_fields.shadow["messageSigner"] !== addr) {
           const prevAddr = _fields.shadow["messageSigner"];
           _fields.shadow["messageSigner"] = addr;
           rollPath(node, prevAddr, addr);
         }
         if (hp) {
-          const pathText = `m/44'/60'/23571113'/0/${idx}`;
+          const pathText = `m/44'/60'/23571113'/0/${windowHeight}`;
           if (_fields.shadow["messageSignerPath"] !== pathText) {
             const prev = _fields.shadow["messageSignerPath"];
             _fields.shadow["messageSignerPath"] = pathText;

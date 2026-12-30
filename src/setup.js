@@ -29,7 +29,6 @@ import { setSoftwareDevice, ledgerPresent, effectiveDevice, ledgerDevice,
          ensureSoftwareMnemonic } from "./devices.js";
 import { hasKeystore } from "./keystore.js";
 import { ALARMS, SK } from "./config.js";
-import { FIRST_SIGNER_PATH } from "./screens-internals.js";
 import { deployWalletPending } from "./pipelines.js";
 import { MESSAGE_LANE_STEM } from "./lane.js";
 import { REGISTRY_IFACE } from "./abi.js";
@@ -438,11 +437,21 @@ async function renderDeployedBody({ viaLedger, balanceRoute }) {
     // would be built with the SOFTWARE signer's address. The lane names its
     // device.
     const laneDevice = viaLedger ? ledgerDevice : await effectiveDevice(CHAIN_ID);
-    const firstSigner = await laneDevice.getAddress(FIRST_SIGNER_PATH);
+    // THE BLOCK CLOCK NAMES THE SEAT: read the chain's current block (x),
+    // derive the first signer at m/44'/60'/235711'/0/<x>, and pass both
+    // firstSigner and x into createWallet (hdPathIndex). A second wallet
+    // from the same seed deploys at a later block → a fresh first seat.
+    const providerNow = new JsonRpcProvider(await getRpc(), CHAIN_ID, { staticNetwork: true });
+    const hdPathIndex = await providerNow.getBlockNumber();
+    const firstSignerPath = `${FAMILY}${hdPathIndex}`;
+    const firstSigner = await laneDevice.getAddress(firstSignerPath);
     await chrome.storage.session.set({ awaitingDeployment: {
       registry: REGISTRY,
       chainId: String(CHAIN_ID),
       firstSigner,
+      firstSignerPath,
+      hdPathIndex: String(hdPathIndex),
+      scheduleOrigin: String(minedSchedule.scheduleOrigin ?? await providerNow.getBlockNumber()),
       stipend: String(STIPEND_WEI),
       validityWindow: String(VALIDITY_WINDOW_BLOCKS),
       scheduleWidth: String(minedSchedule.width),
@@ -479,6 +488,8 @@ async function renderDeployedBody({ viaLedger, balanceRoute }) {
         chainId: String(pkg.chainId),
         firstSigner: String(pkg.firstSigner),
         stipend: String(pkg.stipend),
+        hdPathIndex: String(pkg.hdPathIndex),
+        scheduleOrigin: String(pkg.scheduleOrigin),
         validityWindow: String(pkg.validityWindow),
         scheduleWidth: String(pkg.scheduleWidth),
         scheduleRoot: String(pkg.scheduleRoot),
@@ -511,7 +522,7 @@ async function renderDeployedBody({ viaLedger, balanceRoute }) {
       // THE SCHEDULE IS NOT STATE
       // is retired): the wallet of record is identity, derivable on demand
       // (mnemonic → firstSigner → Registry.walletOf), and the wallet's
-      // deployHeight is the contract's own immutable. Nothing is persisted at
+      // scheduleOrigin is the contract's own immutable. Nothing is persisted at
       // proof. The mine's minedSchedule (chrome.storage.session) stays the
       // ONLY memory — written at mine completion, consumed at sign time. If
       // the browser dies between mine and sign, the peaks die with the
@@ -621,6 +632,9 @@ async function ledgerMine({ count, onProgress }) {
   const node = makeFastNode(stem.publicKey, stem.chainCode, HDNodeWallet, ethers.sha256, ethers.SigningKey);
   const xpub = node.extendedKey;
   const provider = new JsonRpcProvider(await getRpc(), CHAIN_ID, { staticNetwork: true });
+  // THE SCHEDULE'S ORIGIN: the block this schedule begins — read once here,
+  // carried by the mined artifact and passed exactly to createWallet.
+  const scheduleOrigin = await provider.getBlockNumber();
   // THE IN-PAGE KILL: the ledger mine runs
   // in-page, so its stop is the shared AbortSignal — registered where the
   // Worker handle would be, fired by the same stopActiveMiner Back uses.
@@ -628,6 +642,8 @@ async function ledgerMine({ count, onProgress }) {
   try {
     return await mineFromXpub(provider, REGISTRY, xpub, {
       count,
+      scheduleOrigin,
+      validityWindow: VALIDITY_WINDOW_BLOCKS,
       rpcUrl: await getRpc(),
       abortSignal: signal,
       onDeviceCheck: async ({ path, address }) => {

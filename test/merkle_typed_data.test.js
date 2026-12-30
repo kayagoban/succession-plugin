@@ -27,7 +27,7 @@ import assert from "node:assert/strict";
 import { Mnemonic, HDNodeWallet, ethers, SigningKey, TypedDataEncoder } from "ethers";
 
 import {
-  serialDigestJS, MESSAGE_LANE_ROOT,
+  serialDigestJS, MESSAGE_LANE_ROOT, VALIDITY_WINDOW_BLOCKS,
   deriveScheduleAddressesFromMnemonic,
   serialSignTypedData, serialSignPersonal,
   xpubForLane, merkleLeafHash, merkleRoot, merkle_partSizeFor, merkle_buildSlice,
@@ -56,7 +56,8 @@ const MESSAGE = {
 
 // ---- fixture: the same mnemonic + lane as merkle_serial_sign.test.js -----
 const FIXTURE_MNEMONIC = Mnemonic.fromEntropy("0x" + "11".repeat(16)).phrase;
-const fixtureAddresses = deriveScheduleAddressesFromMnemonic(FIXTURE_MNEMONIC, 8, MESSAGE_LANE_ROOT)
+const ORIGIN = 1000;
+const fixtureAddresses = deriveScheduleAddressesFromMnemonic(FIXTURE_MNEMONIC, 8, MESSAGE_LANE_ROOT, { scheduleOrigin: ORIGIN, validityWindow: VALIDITY_WINDOW_BLOCKS })
   .map((a) => a.address);
 
 const HEIGHT = 1020;        // window 5 at deployment 1000, vw 4
@@ -75,7 +76,7 @@ test("T1: the seam composes — serialDigestJS over an EIP-712 hash is the contr
 
 test("T2: the typed message is signed by the window's message-lane key, not the crown", async () => {
   const window = 5; // (1020 - 1000) / 4
-  const windowKeyPath = `${MESSAGE_LANE_ROOT}${window}`;
+  const windowKeyPath = `${MESSAGE_LANE_ROOT}${HEIGHT}`; // the leaf is the window's block height (1020 = 1000 + 5*4)
   const rootNode = HDNodeWallet.fromSeed(Mnemonic.fromPhrase(FIXTURE_MNEMONIC).computeSeed());
   const typedHash = TypedDataEncoder.hash(DOMAIN, TYPES, MESSAGE);
   const digest = serialDigestJS(HEIGHT, typedHash);
@@ -110,18 +111,20 @@ test("T3: domain and height are distinct layers of the digest", () => {
 // ---- T4/T5: the function itself, through the REAL vanilla pipeline -------
 const LN = Mnemonic.fromEntropy("0x" + "11".repeat(16)).phrase;
 const LEAN_ROOT = HDNodeWallet.fromSeed(Mnemonic.fromPhrase(LN).computeSeed());
+const ORIGIN_TD = 1000;
+const VW_TD = 4;
 const LEAN_FAM = HDNodeWallet.fromExtendedKey(
-  LEAN_ROOT.derivePath("m/44'/60'/23571113'").extendedKey).deriveChild(0);
+  LEAN_ROOT.derivePath("m/44'/60'/23571113'/0'").extendedKey).deriveChild(0);
 const LEAN_W = 32;
 
-const leanLeafAt = (i) => merkleLeafHash(LEAN_FAM.deriveChild(i).address);
-const leanRoot = merkleRoot((i) => LEAN_FAM.deriveChild(i).address, LEAN_W);
+const leanLeafAt = (i) => merkleLeafHash(LEAN_FAM.deriveChild(ORIGIN_TD + i * VW_TD).address);
+const leanRoot = merkleRoot((i) => LEAN_FAM.deriveChild(ORIGIN_TD + i * VW_TD).address, LEAN_W);
 
 const LEAN_ARTIFACT = makeLeanArtifact({
   lane: MESSAGE_LANE_ROOT, stemXpub: xpubForLane(LN, MESSAGE_LANE_ROOT),
   width: LEAN_W, root: leanRoot,
+  scheduleOrigin: ORIGIN_TD, validityWindow: VW_TD,
 });
-LEAN_ARTIFACT.deployHeight = 1000;
 
 function leanShim(blockNumber, maxAhead) {
   const rootIface = new ethers.Interface(["function serialRoot() view returns (bytes32)"]);
@@ -162,7 +165,7 @@ test("T4: the handler's digest equals T1's seam (the pipeline signs the typed di
   assert.equal(blob.height, LEAN_HEIGHT);
   assert.equal(String(blob.width), String(LEAN_W));
   // the window's key: window 5 -> leafIndex 5 of the lane
-  assert.equal(blob.serialKey.toLowerCase(), LEAN_FAM.deriveChild(5).address.toLowerCase());
+  assert.equal(blob.serialKey.toLowerCase(), LEAN_FAM.deriveChild(ORIGIN_TD + 5 * VW_TD).address.toLowerCase());
   assert.equal(blob.leafIndex, 5, "vanilla: leafIndex == window (0-based)");
 });
 

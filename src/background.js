@@ -356,11 +356,15 @@ async function resolveWallet() {
   // local storage, the current signer derives from IT — never from the Ledger hop.
   // (Ledger-lane handlers call DEVICE directly and stay untouched.)
   const sw = await softwareDeviceFromLocal();
-  const kingAddr = sw ? await sw.getAddress(`${FAMILY}0`) : await DEVICE.getAddress(`${FAMILY}0`);
+  // The registry is keyed by the FUNDER key (m/44'/60'/0'/0/0) — the
+  // family-independent recovery entry. (The first signer sits at the deploy
+  // block's height, which a restored seed cannot know; the funder key is
+  // the constant path.)
+  const funderAddr = sw ? await sw.getAddress("44'/60'/0'/0/0") : await DEVICE.getAddress("44'/60'/0'/0/0");
   const regAddr = REGISTRY;
   const ret = await provider.call({
     to: regAddr,
-    data: REGISTRY_IFACE_MINI.encodeFunctionData("walletOf", [kingAddr]),
+    data: REGISTRY_IFACE_MINI.encodeFunctionData("walletOf", [funderAddr]),
   });
   const walletAddr = ethers.getAddress("0x" + ret.slice(26));
   if (walletAddr !== ethers.ZeroAddress) return walletAddr;
@@ -519,7 +523,7 @@ async function confirmMessageWithUser(details) {
 // (addresses/paths/peaks/width) rode the setupHandoff and is persisted to
 // THE SCHEDULE IS NOT STATE
 // retired): the signing path derives identity on demand (mnemonic →
-// firstSigner → Registry.walletOf → wallet, deployHeight from the contract)
+// firstSigner → Registry.walletOf → wallet, scheduleOrigin from the contract)
 // and takes its only memory (the mined schedule's peaks) from session.
 // loadSerialArtifact and the SERIAL_ARTIFACT_KEY constant died with it.
 
@@ -1300,7 +1304,10 @@ async function clearStuckTx() {
   const kingAddr = await DEVICE_ACTIVE.getAddress(`${FAMILY}${index}`);
   if (kingAddr.toLowerCase() !== crown.toLowerCase())
     return { ok: false, err: `crown mismatch: ${crown} vs ${kingAddr}` };
-  const heirAddr = await DEVICE_ACTIVE.getAddress(`${FAMILY}${index + 1}`);
+  // the heir is the seat at the NEXT block's height — a fresh seat, never
+  // the old ordinal index+1 (the block clock names the seat)
+  const heirSeat = await provider2.getBlockNumber() + 1;
+  const heirAddr = await DEVICE_ACTIVE.getAddress(`${FAMILY}${heirSeat}`);
   const data = PIPE_IFACE.encodeFunctionData("transact",
     [pc.to, BigInt(pc.value || "0"), pc.data || "0x", heirAddr]);
   // Replacement nonce MUST be "latest": a pooled stuck tx inflates the
@@ -1578,7 +1585,8 @@ const PAGE_HANDLERS = {
   // (first-responder law — an async-returning room loses to a rival).
   "ledgerWalletOfGate": (msg, sender, sendResponse) => {
     (async () => {
-      const kingAddr = await DEVICE.getAddress(`${FAMILY}0`);
+      // keyed by the funder key (m/44'/60'/0'/0/0) — the recovery entry
+      const kingAddr = await DEVICE.getAddress("44'/60'/0'/0/0");
       const ret = await provider.call({
         to: REGISTRY,
         data: new ethers.Interface([

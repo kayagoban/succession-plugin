@@ -18,7 +18,7 @@ import { ethers, JsonRpcProvider, HDNodeWallet, Mnemonic } from "ethers";
 import { mineSchedule, mineFromXpub, MESSAGE_LANE_ROOT } from "succession-library-js";
 
 self.onmessage = async (ev) => {
-  const { rpc, chainId, oracle, mnemonic, xpub, count, chunkSize } = ev.data || {};
+  const { rpc, chainId, oracle, mnemonic, xpub, count, chunkSize, scheduleOrigin, validityWindow } = ev.data || {};
   try {
     const provider = new JsonRpcProvider(rpc, chainId, { staticNetwork: true });
     // THE XPUB PREFERRED: when the caller hands an
@@ -28,9 +28,9 @@ self.onmessage = async (ev) => {
     // rides along: ethers v6 hides the endpoint from the provider, and the
     // chunk policy needs it.
     const artifact = (xpub
-      ? mineFromXpub(provider, oracle, xpub, { count, rpcUrl: rpc, onProgress: (p) => self.postMessage({ kind: "mine:progress", ...p }) })
+      ? mineFromXpub(provider, oracle, xpub, { count, scheduleOrigin, validityWindow, rpcUrl: rpc, onProgress: (p) => self.postMessage({ kind: "mine:progress", ...p }) })
       : mineSchedule(provider, oracle, mnemonic, {
-          count,
+          count, scheduleOrigin, validityWindow,
           ...(chunkSize ? { chunkSize } : {}),
           onProgress: (p) => self.postMessage({ kind: "mine:progress", ...p }),
         }));

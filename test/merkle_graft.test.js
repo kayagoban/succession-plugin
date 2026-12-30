@@ -38,11 +38,13 @@ import {
 // ---- fixture: an 8-window schedule grown to 16 ---------------------------
 const FIXTURE_MNEMONIC = Mnemonic.fromEntropy("0x" + "11".repeat(16)).phrase;
 const GEN1 = 8;
+const ORIGIN = 1000;
+const VW = 4;
 const GROWN = 16; // the vanilla growth: a power of two
 
-const gen1Addresses = deriveScheduleAddressesFromMnemonic(FIXTURE_MNEMONIC, GEN1, MESSAGE_LANE_ROOT)
+const gen1Addresses = deriveScheduleAddressesFromMnemonic(FIXTURE_MNEMONIC, GEN1, MESSAGE_LANE_ROOT, { scheduleOrigin: ORIGIN, validityWindow: VW })
   .map((a) => a.address);
-const allAddresses = deriveScheduleAddressesFromMnemonic(FIXTURE_MNEMONIC, GROWN, MESSAGE_LANE_ROOT)
+const allAddresses = deriveScheduleAddressesFromMnemonic(FIXTURE_MNEMONIC, GROWN, MESSAGE_LANE_ROOT, { scheduleOrigin: ORIGIN, validityWindow: VW })
   .map((a) => a.address);
 
 const addrAt = (i) => allAddresses[i];
@@ -52,8 +54,8 @@ const rootGen1 = merkleRoot((i) => gen1Addresses[i], GEN1);
 const rootGrown = merkleRoot(addrAt, GROWN);
 
 const stemXpub = xpubForLane(FIXTURE_MNEMONIC, MESSAGE_LANE_ROOT);
-const birthArtifact = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub, width: GEN1, root: rootGen1 });
-const grownArtifact = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub, width: GROWN, root: rootGrown });
+const birthArtifact = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub, width: GEN1, root: rootGen1, scheduleOrigin: ORIGIN, validityWindow: VW });
+const grownArtifact = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub, width: GROWN, root: rootGrown, scheduleOrigin: ORIGIN, validityWindow: VW });
 
 test("G1: fold == rebuild — the grown root equals a fresh fold of its leaves", () => {
   // a fresh fold of the 16 leaves must equal the grown record's root

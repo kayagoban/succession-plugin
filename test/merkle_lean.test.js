@@ -3,7 +3,7 @@
 //
 // The lean shape survives the tree change: the artifact stores the
 // DERIVATION, not the derived list — { version, kind:"lean", lane, stemXpub,
-// width, root, deployHeight }. Addresses and paths retire; window w =
+// width, root, scheduleOrigin, validityWindow }. Addresses and paths retire; window w =
 // stemXpub → deriveChild(0) → deriveChild(w). What changes is the proof:
 // one root (not a peak list), a 0-based leafIndex, siblings in index order.
 //
@@ -41,11 +41,14 @@ import {
 // ---- fixture: the same 8-window harness mnemonic the other nets use ------
 const FIXTURE_MNEMONIC = Mnemonic.fromEntropy("0x" + "11".repeat(16)).phrase;
 const GEN1 = 8;
+// the block the schedule begins — the block clock names the message leaf
+const ORIGIN = 1000;
+const VW = VALIDITY_WINDOW_BLOCKS;
 const GRAFT = 8; // vanilla widths are powers of two
 
-const gen1Addresses = deriveScheduleAddressesFromMnemonic(FIXTURE_MNEMONIC, GEN1, MESSAGE_LANE_ROOT)
+const gen1Addresses = deriveScheduleAddressesFromMnemonic(FIXTURE_MNEMONIC, GEN1, MESSAGE_LANE_ROOT, { scheduleOrigin: ORIGIN, validityWindow: VW })
   .map((a) => a.address);
-const gen2Addresses = deriveScheduleAddressesFromMnemonic(FIXTURE_MNEMONIC, GEN1 + GRAFT, MESSAGE_LANE_ROOT)
+const gen2Addresses = deriveScheduleAddressesFromMnemonic(FIXTURE_MNEMONIC, GEN1 + GRAFT, MESSAGE_LANE_ROOT, { scheduleOrigin: ORIGIN, validityWindow: VW })
   .slice(GEN1).map((a) => a.address);
 
 // merkleRoot takes the VALUE callback (addresses); the slice cache takes
@@ -56,9 +59,9 @@ const leafHashAtOf = (addresses) => (i) => merkleLeafHash(addresses[i]);
 
 const root1 = merkleRoot(addrAtOf(gen1Addresses), GEN1);
 const stemXpub = HDNodeWallet.fromSeed(Mnemonic.fromPhrase(FIXTURE_MNEMONIC).computeSeed())
-  .derivePath("m/44'/60'/23571113'").neuter().extendedKey;
+  .derivePath("m/44'/60'/23571113'/0'").neuter().extendedKey;
 
-const leanBirth = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub, width: GEN1, root: root1 });
+const leanBirth = makeLeanArtifact({ lane: MESSAGE_LANE_ROOT, stemXpub, width: GEN1, root: root1, scheduleOrigin: ORIGIN, validityWindow: VW });
 
 test("L1: makeLeanArtifact validates its inputs", () => {
   assert.throws(() => makeLeanArtifact({ stemXpub: "nope", width: 8, root: root1 }), /stemXpub required/);
@@ -133,7 +136,6 @@ test("L5: anchoring — the honest record anchors; tampering refuses", async () 
 
 // ---- the pipeline through the lean shape ----
 const BIRTH_HEIGHT = 1000;
-const VW = VALIDITY_WINDOW_BLOCKS;
 
 function makeMockDevice() {
   const root = HDNodeWallet.fromSeed(Mnemonic.fromPhrase(FIXTURE_MNEMONIC).computeSeed());
@@ -168,7 +170,7 @@ test("L6: the pipeline proves THROUGH the lean artifact (blob: leafIndex, no pea
   const now = BIRTH_HEIGHT + 20; // window 5, open
   const height = now + 2;
   const window = windowOfJS(height, BIRTH_HEIGHT, VW);
-  const leanWithBirth = { ...leanBirth, deployHeight: BIRTH_HEIGHT };
+  const leanWithBirth = leanBirth;
   const shim = makeShimProvider({ blockNumber: now, maxAhead: 100, liveRoot: root1 });
   const cfg = { provider: shim, WALLET: ethers.Wallet.createRandom().address, CHAIN_ID: 1, MNEMONIC: FIXTURE_MNEMONIC, onProgress: () => {} };
 

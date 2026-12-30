@@ -32,12 +32,14 @@ import {
 // ---------- the fixture: width 64 (a power of two) ----------
 const MNEMONIC = Mnemonic.fromEntropy("0x" + "11".repeat(16)).phrase;
 const rootNode = HDNodeWallet.fromSeed(Mnemonic.fromPhrase(MNEMONIC).computeSeed());
-const fam = HDNodeWallet.fromExtendedKey(rootNode.derivePath("m/44'/60'/23571113'").extendedKey).deriveChild(0);
+const ORIGIN = 1000;
+const VW = 4;
+const fam = HDNodeWallet.fromExtendedKey(rootNode.derivePath("m/44'/60'/23571113'/0'").extendedKey).deriveChild(0);
 
 const W = 64;
 // the vanilla leaf HASH is the double keccak of the ABI-encoded address
-const leafAt = (i) => merkleLeafHash(fam.deriveChild(i).address); // slice cache's leafAt (leaf hash)
-const addrAt = (i) => fam.deriveChild(i).address;                 // tree builders' leafAt (address value)
+const leafAt = (i) => merkleLeafHash(fam.deriveChild(ORIGIN + i * VW).address); // slice cache's leafAt (leaf hash)
+const addrAt = (i) => fam.deriveChild(ORIGIN + i * VW).address;                 // tree builders' leafAt (address value)
 
 const oracleRoot = merkleRoot(addrAt, W);
 const slice = merkle_buildSlice({
@@ -88,7 +90,7 @@ test("S5: the integrity seal — a corrupt root refuses a proof loudly", () => {
 
 test("S6: the fan-out equality — foldCoordinatorInThread's root == the OZ tree root", () => {
   const xpub = xpubForLane(MNEMONIC, MESSAGE_LANE_ROOT);
-  const r = foldCoordinatorInThread({ xpub, width: 16, partLeaves: 8 });
-  const leafAtValue = (i) => HDNodeWallet.fromExtendedKey(xpub).deriveChild(0).deriveChild(i).address;
+  const r = foldCoordinatorInThread({ xpub, width: 16, partLeaves: 8, scheduleOrigin: ORIGIN, validityWindow: VW });
+  const leafAtValue = (i) => HDNodeWallet.fromExtendedKey(xpub).deriveChild(0).deriveChild(ORIGIN + i * VW).address;
   assert.equal(r.root, merkleRoot(leafAtValue, 16));
 });

@@ -11,5 +11,7 @@ export const trace = (what, detail) => obslog("screen", what, detail);
 // split): the current signer signer path and the per-chain name row. Living here
 // means views.js never imports screens.js (which would drag every screen's
 // body-template into the view layer).
-export const FIRST_SIGNER_PATH = "44'/60'/235711'/0/0";
+// The signer lane stem: the seat is named by its block height —
+// m/44'/60'/235711'/0/<hdPathIndex> — so there is no fixed seat path.
+export const FAMILY_STEM = "44'/60'/235711'/0/";
 export const NET_NAME = { 1: "Mainnet", 11155111: "Sepolia", 31337: "Localnet" };

@@ -356,10 +356,10 @@ async function resolveWallet() {
   // local storage, the current signer derives from IT — never from the Ledger hop.
   // (Ledger-lane handlers call DEVICE directly and stay untouched.)
   const sw = await softwareDeviceFromLocal();
-  // The registry is keyed by the FUNDER key (m/44'/60'/0'/0/0) — the
-  // family-independent recovery entry. (The first signer sits at the deploy
-  // block's height, which a restored seed cannot know; the funder key is
-  // the constant path.)
+  // The registry is keyed by the REGISTRY KEY — the pointer: the
+  // mnemonic's canonical m/44'/60'/0'/0/0 address (the family-independent
+  // recovery entry). (The first signer sits at the deploy block's height,
+  // which a restored seed cannot know; the pointer is the constant path.)
   const funderAddr = sw ? await sw.getAddress("44'/60'/0'/0/0") : await DEVICE.getAddress("44'/60'/0'/0/0");
   const regAddr = REGISTRY;
   const ret = await provider.call({
@@ -949,19 +949,24 @@ async function handleRequest(method, params) {
     // tab is raised. The page then closes itself. The setup tab's own poll
     // is already watching walletOf and will flow to the balance on its beat.
     case "succession_deploymentIncluded": {
-      const firstSigner = params?.[0];
-      if (typeof firstSigner !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(firstSigner))
-        throw ({ code: -32602, message: "succession_deploymentIncluded: firstSigner (address) required" });
+      // THE PAGE NAMES THE REGISTRY KEY IT JUST DEPLOYED UNDER: the
+      // pointer (the wallet mnemonic's canonical 44'/60'/0'/0/0 address)
+      // that createWallet recorded in walletOf[registryKey]. NOT the
+      // courier (msg.sender who paid) and NOT firstSigner (the seat at the
+      // deploy block) — neither is a registry key.
+      const registryKey = params?.[0];
+      if (typeof registryKey !== "string" || !/^0x[0-9a-fA-F]{40}$/.test(registryKey))
+        throw ({ code: -32602, message: "succession_deploymentIncluded: registryKey (address) required" });
       const ret = await provider.call({
         to: REGISTRY,
         data: new ethers.Interface([
           "function walletOf(address) view returns (address)",
-        ]).encodeFunctionData("walletOf", [firstSigner]),
+        ]).encodeFunctionData("walletOf", [registryKey]),
       });
       const wallet = ethers.getAddress("0x" + ret.slice(26));
       if (wallet === ethers.ZeroAddress)
-        throw ({ code: -32000, message: "succession_deploymentIncluded: registry has no wallet for this firstSigner" });
-      slog(`[deploymentIncluded] firstSigner ${firstSigner} walletOf -> ${wallet}`);
+        throw ({ code: -32000, message: "succession_deploymentIncluded: registry has no wallet for this registryKey" });
+      slog(`[deploymentIncluded] registryKey ${registryKey} walletOf -> ${wallet}`);
       const tabs = await chrome.tabs.query({});
       const setupUrl = chrome.runtime.getURL("setup.html");
       const existing = tabs.find((t) => t.url?.startsWith(setupUrl));
@@ -1585,7 +1590,7 @@ const PAGE_HANDLERS = {
   // (first-responder law — an async-returning room loses to a rival).
   "ledgerWalletOfGate": (msg, sender, sendResponse) => {
     (async () => {
-      // keyed by the funder key (m/44'/60'/0'/0/0) — the recovery entry
+      // keyed by the registry key (the pointer): the mnemonic's 44'/60'/0'/0/0
       const kingAddr = await DEVICE.getAddress("44'/60'/0'/0/0");
       const ret = await provider.call({
         to: REGISTRY,

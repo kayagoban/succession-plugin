@@ -509,9 +509,10 @@ async function doSerialSign(pc) {
   if (!mnemonic) throw new Error("Wallet secret unavailable — unlock failed or expired; press Sign to retry.");
 
   const p = new ethers.JsonRpcProvider(await getRpc(), CHAIN_ID, { staticNetwork: true });
-  // The registry is keyed by the FUNDER key (m/44'/60'/0'/0/0) — the
-  // family-independent recovery entry. The seat height is read from the
-  // wallet (hdPathIndex), not assumed.
+  // The registry is keyed by the REGISTRY KEY — the pointer: the
+  // mnemonic's canonical m/44'/60'/0'/0/0 address (family-independent
+  // recovery entry). The seat height is read from the wallet
+  // (hdPathIndex), not assumed.
   const funder = await DEVICE.getAddress("44'/60'/0'/0/0");
   const walletOfData = new ethers.Interface([
     "function walletOf(address) view returns (address)",

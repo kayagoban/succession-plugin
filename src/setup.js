@@ -445,9 +445,15 @@ async function renderDeployedBody({ viaLedger, balanceRoute }) {
     const hdPathIndex = await providerNow.getBlockNumber();
     const firstSignerPath = `${FAMILY}${hdPathIndex}`;
     const firstSigner = await laneDevice.getAddress(firstSignerPath);
+    // THE REGISTRY KEY IS THE POINTER: the mnemonic's canonical
+    // m/44'/60'/0'/0/0 address. It funds nothing — the courier (a browser
+    // wallet with its own mnemonic, in the wild) pays and signs createWallet,
+    // and the registry maps this key -> wallet so the wallet can be found.
+    const registryKey = await laneDevice.getAddress("44'/60'/0'/0/0");
     await chrome.storage.session.set({ awaitingDeployment: {
       registry: REGISTRY,
       chainId: String(CHAIN_ID),
+      registryKey,
       firstSigner,
       firstSignerPath,
       hdPathIndex: String(hdPathIndex),
@@ -486,6 +492,7 @@ async function renderDeployedBody({ viaLedger, balanceRoute }) {
       const qs = new URLSearchParams({
         registry: String(pkg.registry),
         chainId: String(pkg.chainId),
+        registryKey: String(pkg.registryKey),
         firstSigner: String(pkg.firstSigner),
         stipend: String(pkg.stipend),
         hdPathIndex: String(pkg.hdPathIndex),
@@ -503,12 +510,19 @@ async function renderDeployedBody({ viaLedger, balanceRoute }) {
   // pagePoll owns the skeleton: the #depStatus marker is the lifetime.
   // THE PROOF BEFORE MEMORY: the wallet is
   // remembered ONLY when the registry itself answers
-  // walletOf(firstSigner) — the deployment is verified on-chain, never
+  // walletOf(funder) — the deployment is verified on-chain, never
   // assumed. Until that answer, no wallet-of-record is stored, and a
   // reload while waiting boots back into this monitor (the handoff
   // persists; the funnel resumes watching, not pretending).
   pagePoll("depStatus", async (marker) => {
-    const res = await poll.call({ to: pkg.registry, data: registryIface.encodeFunctionData("walletOf", [pkg.firstSigner]) });
+    // THE REGISTRY IS KEYED BY THE REGISTRY KEY — the pointer (the
+    // mnemonic's canonical m/44'/60'/0'/0/0 address) the package carries.
+    // firstSigner is the seat at the deploy block; it is NOT a registry
+    // key and walletOf(firstSigner) is always the zero address. Fall back
+    // to deriving the key from the lane device for an old package shape.
+    const pollDevice = viaLedger ? ledgerDevice : await effectiveDevice(CHAIN_ID);
+    const registryKey = pkg.registryKey ?? await pollDevice.getAddress("44'/60'/0'/0/0");
+    const res = await poll.call({ to: pkg.registry, data: registryIface.encodeFunctionData("walletOf", [registryKey]) });
     if (res && res !== "0x" && !/^0x0+$/.test(res)) {
       const wallet = ethers.getAddress("0x" + res.slice(26));
       obslog("setup", "deployedInflight.found", { wallet });

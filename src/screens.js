@@ -709,6 +709,9 @@ export function renderWalletFunding(onNext, onCancel, opts = {}) {
       const bal = await p.getBalance(funder);
       // the deployment tx: createWallet with the REAL mined schedule.
       const data = REGISTRY_IFACE.encodeFunctionData("createWallet", [
+        // registryKey first: the pointer (the mnemonic's 44'/60'/0'/0/0).
+        // In this flow the funder IS that account (it pays and signs).
+        opts.registryKey || funder,
         opts.firstSigner || "0x" + "11".repeat(20),
         BigInt(STIPEND_WEI), Number(opts.hdPathIndex ?? 0), Number(opts.scheduleOrigin ?? 0),
         VALIDITY_WINDOW_BLOCKS, opts.scheduleWidth || 12600,

@@ -24,6 +24,11 @@ export async function deployWalletPending(opts, cfg, log, DEVICE) {
 
   // -- Stage 2: draft the createWallet transaction ------------------------
   const data = REGISTRY_IFACE.encodeFunctionData("createWallet", [
+    // the registry key (pointer): the mnemonic's canonical 44'/60'/0'/0/0
+    // address. It funds nothing — the courier in this pipeline IS the
+    // device's 44'/60'/0'/0/0 (it pays and signs); under a browser-wallet
+    // courier the key comes from the wallet's own mnemonic instead.
+    opts.registryKey ?? funder,
     opts.firstSigner,
     BigInt(opts.stipend ?? opts.stipendWei ?? 0n),
     Number(opts.hdPathIndex ?? opts.deploySeat ?? 0),
@@ -64,7 +69,10 @@ export async function deployWalletPending(opts, cfg, log, DEVICE) {
   // -- Stage 5: wait for the receipt --------------------------------------
   const receipt = await waitForReceipt(provider, hash, { log });
   if (Number(receipt.status) !== 1) throw new Error(`deployment tx reverted on chain: ${hash}`);
-  const wallet = await provider.call({ to: registry, data: REGISTRY_IFACE.encodeFunctionData("walletOf", [opts.firstSigner]) });
+  // THE REGISTRY IS KEYED BY THE FUNDER KEY — the account that signed
+  // createWallet (msg.sender, m/44'/60'/0'/0/0 above). firstSigner is the
+  // seat at the deploy block and is NOT a registry key.
+  const wallet = await provider.call({ to: registry, data: REGISTRY_IFACE.encodeFunctionData("walletOf", [funder]) });
   const walletAddr = ethers.getAddress("0x" + wallet.slice(26));
   log(`wallet deployed: ${walletAddr} (block ${receipt.blockNumber})`);
   return { hash, receipt, wallet: walletAddr };

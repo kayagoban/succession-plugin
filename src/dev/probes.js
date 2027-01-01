@@ -20,11 +20,11 @@
 // end-time receipt says whether the quantum was torn down mid-run
 // (quiet gap in the ts samples = a taste of suspension mid-quantum).
 
-import { obslog } from "./obs.js";
-import { getRpc } from "./mode.js";
+import { obslog } from "../core/obs.js";
+import { getRpc } from "../core/mode.js";
 import { ethers, JsonRpcProvider, ZeroHash } from "ethers";
 import { deriveScheduleAddressesChunked } from "succession-library-js";
-import { MOCK_MNEMONIC } from "./mock-device.js";
+import { MOCK_MNEMONIC } from "../crypto/mock-device.js";
 
 // ---- constants (config.js law: named, here not there — probes are
 // probes do not grow the production constant table) --------------------
@@ -164,7 +164,7 @@ const FIXTURE_CHUNK = 6;
 // the RIG'S SERIAL SIGNER SKELETON — a SerialRootBuilder vessel, oracle of
 // the localnet era (mode.js CHAIN.REGISTRY). Registry-not-required here: the
 // probe rig predates the registry and speaks pure computeRoot.
-import { REGISTRY } from "./mode.js";
+import { REGISTRY } from "../core/mode.js";
 const FIXTURE_ORACLE = REGISTRY;
 
 async function fixtureLoad() {
@@ -269,7 +269,7 @@ export function fixtureMaybeStep() {
 // (the cursor already sits in storage; nothing is lost). Back → log + the
 // fold simply continues. The gate NEVER wakes or unlocks a device — stealth
 // mining's law: the user's device is never bothered.
-import { ledgerPresent } from "./devices.js";
+import { ledgerPresent } from "../crypto/devices.js";
 
 let lastDevicePresent = null; // null = never checked; enables transition logging
 

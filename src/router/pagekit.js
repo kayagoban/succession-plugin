@@ -20,7 +20,7 @@
 // Deliberately NOT here: routing, guards, route tables (milestone's job) —
 // pagekit is the floor the router stands on, not the router.
 
-import { obslog, installErrorTrap } from "./obs.js";
+import { obslog, installErrorTrap } from "../core/obs.js";
 
 export { obslog, installErrorTrap };
 

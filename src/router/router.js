@@ -21,7 +21,7 @@
 // detector). The fallback chain is just: unknown hash -> first link of
 // the chain RESOLVED (one recursive call, reuse, not a second algorithm).
 
-import { obslog } from "./obs.js";
+import { obslog } from "../core/obs.js";
 
 // The fallback chain, first-match-wins, evaluated TOP-DOWN. #/rpc is the
 // ground floor: the RPC gate screen itself, always renderable. The wallet
@@ -100,6 +100,9 @@ export const ROUTES = {
                   // software detonation runs and the visitor returns to the
                   // funnel's start (rpc).
   softwareSend:   { guard: (c) => (c.walletOfRecord && !c.awaitingDeployment ? "" : "warning") },
+  // THE SET-STIPEND STEP: the allowance dialog for the wallet's current
+  // signer (the same shape as softwareSend).
+  softwareStipend: { guard: (c) => (c.walletOfRecord && !c.awaitingDeployment ? "" : "warning") },
   "software-included": { guard: (c) => (c.walletOfRecord ? "" : "warning") },
   // softwareUnlock DELETED: the password prompt
   // is abolished with the retired lock design. Strays to #/softwareUnlock fall through
@@ -144,6 +147,7 @@ export const ROUTES = {
                   // software lane; on success the ledger detach runs and the
                   // visitor returns to the funnel (warning).
   ledgerSend:     { guard: (c) => (c.walletOfRecord ? "" : "warning") },
+  ledgerStipend:  { guard: (c) => (c.walletOfRecord ? "" : "warning") },
   "ledger-included": { guard: (c) => (c.walletOfRecord ? "" : "warning") },
 };
 

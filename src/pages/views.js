@@ -67,14 +67,36 @@ export function viewGenesisPending(opts = {}) {
     <h1>Preparing your wallet</h1>
     <div class="note" id="gpNote">${opts.note || "Your wallet is being prepared. The schedule of message keys will be mined, and the deployment transaction will be prepared."}</div>
     <div id="gpStatus"></div>
+    <div style="margin-top:10px;">Message keys</div>
     <div id="gpBarWrap" style="background:#333;border-radius:6px;height:18px;margin-top:10px;overflow:hidden;">
       <div id="gpBar" style="background:#6d4aff;height:100%;width:0%;transition:width 0.2s;"></div>
     </div>
     <div id="gpPct" style="font-size:12px;color:#aaa;margin-top:4px;">0% done</div>
+    <div style="margin-top:14px;">Wallet keys</div>
+    <div id="gwBarWrap" style="background:#333;border-radius:6px;height:18px;margin-top:10px;overflow:hidden;">
+      <div id="gwBar" style="background:#2ecc71;height:100%;width:0%;transition:width 0.2s;"></div>
+    </div>
+    <div id="gwPct" style="font-size:12px;color:#aaa;margin-top:4px;">0% done</div>
     <div class="btns">
       <button id="gpCancel" style="background:#333;color:#ccc;flex:1;">&#9664; Back</button>
       <button id="gpNext" style="background:#6d4aff;color:#fff;flex:1;" disabled>Next &#9654;</button>
     </div>`;
+  // THE WALLET BAR: the second product (its own fold, its own progress).
+  // Kept separate so each bar reports its own work, never a blended number.
+  const _gw = { width: null, pct: null };
+  const wpct = (f, text) => {
+    const b = $("gwBar"), l = $("gwPct");
+    if (!b || !l) return;
+    const p = Math.max(0, Math.min(100, f * 100));
+    const width = p.toFixed(1) + "%";
+    if (_gw.width !== width) { _gw.width = width; b.style.width = width; }
+    const label = text ?? (Math.round(p) + "% done");
+    if (_gw.pct !== label) { _gw.pct = label; l.textContent = label; }
+  };
+  const onWalletProg = (p) => {
+    const frac = p.total ? p.done / p.total : 0;
+    wpct(frac, Math.round(frac * 100) + "% done");
+  };
   // THE WIZARD PAIR: ◀ Back always available (the
   // mine keeps running in the background — backing out is not destroying);
   // Next ▶ INACTIVE until the mine's product exists (the view enables it
@@ -124,6 +146,15 @@ export function viewGenesisPending(opts = {}) {
       pct(1);
       status(`Schedule mined: root ${art.root.slice(0, 10)}… width ${art.width}`);
       trace("viewGenesisPending.mined", { width: art.width, root: art.root });
+      // THE WALLET TREE (the second product): folded after the schedule when
+      // the lane supplies it. Its bar is its own; Next waits for both.
+      if (opts.runWalletTree) {
+        const wt = await opts.runWalletTree(onWalletProg);
+        opts.walletTree = wt;
+        wpct(1);
+        status(`Wallet keys committed: root ${wt.transactionRoot.slice(0, 10)}… width ${wt.width}`);
+        trace("viewGenesisPending.walletTree", { width: wt.width, root: wt.transactionRoot });
+      }
       const nb = $("gpNext"); if (nb) nb.disabled = false;
       opts.onMined?.(art);
     } catch (e) {

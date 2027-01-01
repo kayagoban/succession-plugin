@@ -18,26 +18,27 @@ import { renderSepoliaSetup, hasSepoliaSetup, renderFirstRunWarning,
          renderConnectChoice,
          renderLedgerWaiting, renderLedgerUSB, renderGenesisPending,
          renderTxAcceptance, renderWalletDeployed, renderAwaitingDeployment,
-         enterBalanceMode, renderSendDialog, renderScrapeDialog,
+         renderSendDialog, renderScrapeDialog, renderSetStipendDialog,
          renderTxIncuded, renderSentReceipt } from "./screens.js";
-import { pagePoll, attachWatermark, beginInPageMine, endInPageMine } from "./screens.js";
+import { enterBalanceMode } from "./balance.js";
+import { pagePoll, beginInPageMine, endInPageMine } from "./screens.js";
 import { setRpc, CHAIN_ID, WALLET, FAMILY, REGISTRY, getRpc,
          getCurrentWallet, setCurrentWallet, clearCurrentWallet,
-         CHAIN } from "./mode.js";
+         CHAIN } from "../core/mode.js";
 import { setSoftwareDevice, ledgerPresent, effectiveDevice, ledgerDevice,
          clearSoftwareDevice, hasSoftwareDevice, revokeLedgerGrants,
-         ensureSoftwareMnemonic } from "./devices.js";
-import { hasKeystore } from "./keystore.js";
-import { ALARMS, SK } from "./config.js";
-import { deployWalletPending } from "./pipelines.js";
-import { MESSAGE_LANE_STEM } from "./lane.js";
-import { REGISTRY_IFACE } from "./abi.js";
+         ensureSoftwareMnemonic } from "../crypto/devices.js";
+import { hasKeystore } from "../crypto/keystore.js";
+import { ALARMS, SK } from "../core/config.js";
+import { deployWalletPending } from "../signing/pipelines.js";
+import { MESSAGE_LANE_STEM } from "../core/lane.js";
+import { REGISTRY_IFACE } from "../core/abi.js";
 import { STIPEND_WEI, VALIDITY_WINDOW_BLOCKS, MAX_HEIGHT_AHEAD_BLOCKS,
          makeFastNode, mineFromXpub,
-         verifyParentNode } from "succession-library-js";
+         walletFoldSMP, walletFirstKey } from "succession-library-js";
 import { resolveRoute, navigate, goBack, hashOf, currentRoute, ROUTES,
-         reconcile, markRendered } from "./router.js";
-import { obslog, installErrorTrap } from "./obs.js";
+         reconcile, markRendered } from "../router/router.js";
+import { obslog, installErrorTrap } from "../core/obs.js";
 
 installErrorTrap("setup");
 
@@ -197,6 +198,14 @@ const RENDER = {
             // package build + the serial sign lane. One key, both engines.
             await chrome.storage.local.set({ minedSchedule: o.schedule });
             await chrome.storage.session.set({ minedSchedule: o.schedule });
+            // THE WALLET'S KEY LIST (the second genesis product): blockOrigin
+            // (the deploy block, the family segment) and transactionRoot (the
+            // fold over the 2^18 keys). Both ride createWallet and the whole
+            // life of the wallet; keep them in the same two engines.
+            if (o.walletTree) {
+              await chrome.storage.local.set({ walletTree: o.walletTree });
+              await chrome.storage.session.set({ walletTree: o.walletTree });
+            }
             // THE SHADOW): write-once
             // origin — authored ONLY by the mine, promoted ONLY by graft,
             // read ONLY when the working copy fails its anchor check. A
@@ -307,6 +316,16 @@ const RENDER = {
     );
   },
 
+  softwareStipend() {
+    renderSetStipendDialog(
+      () => navigate(hashOf("softwareBalance")),
+      (hash) => {
+        chrome.storage.session.set({ sentHash: hash });
+        navigate(hashOf("software-included"));
+      },
+    );
+  },
+
   async "software-included"() {
     const { sentHash } = await chrome.storage.session.get(["sentHash"]);
     renderTxIncuded(() => navigate(hashOf("softwareBalance")), { hash: sentHash });
@@ -330,11 +349,12 @@ const RENDER = {
         (o) => {
           (async () => {
             await chrome.storage.session.set({ minedSchedule: o.schedule });
+            if (o.walletTree) await chrome.storage.session.set({ walletTree: o.walletTree });
             navigate(hashOf("ledgerDeployed"));
           })();
         },
         () => goBack("choice"),
-        { mine: ledgerMine },
+        { mine: ledgerMine, ledgerWalletTree: ledgerWalletTree },
       );
     })();
   },
@@ -345,6 +365,16 @@ const RENDER = {
 
   ledgerSend() {
     renderSendDialog(
+      () => navigate(hashOf("ledgerBalance")),
+      (hash) => {
+        chrome.storage.session.set({ sentHash: hash });
+        navigate(hashOf("ledger-included"));
+      },
+    );
+  },
+
+  ledgerStipend() {
+    renderSetStipendDialog(
       () => navigate(hashOf("ledgerBalance")),
       (hash) => {
         chrome.storage.session.set({ sentHash: hash });
@@ -437,14 +467,19 @@ async function renderDeployedBody({ viaLedger, balanceRoute }) {
     // would be built with the SOFTWARE signer's address. The lane names its
     // device.
     const laneDevice = viaLedger ? ledgerDevice : await effectiveDevice(CHAIN_ID);
-    // THE BLOCK CLOCK NAMES THE SEAT: read the chain's current block (x),
-    // derive the first signer at m/44'/60'/235711'/0/<x>, and pass both
-    // firstSigner and x into createWallet (hdPathIndex). A second wallet
-    // from the same seed deploys at a later block → a fresh first seat.
+    // THE WALLET TREE (from genesis): blockOrigin is the deploy block (the
+    // family segment), transactionRoot the committed key list, firstSigner
+    // its position-0 key. hdPathIndex is the position counter — 0 at birth.
     const providerNow = new JsonRpcProvider(await getRpc(), CHAIN_ID, { staticNetwork: true });
-    const hdPathIndex = await providerNow.getBlockNumber();
-    const firstSignerPath = `${FAMILY}${hdPathIndex}`;
-    const firstSigner = await laneDevice.getAddress(firstSignerPath);
+    const walletTree =
+      (await chrome.storage.session.get(["walletTree"])).walletTree
+      ?? (await chrome.storage.local.get(["walletTree"])).walletTree;
+    if (!walletTree) throw new Error("walletTree missing — re-run the genesis (the wallet's key list)");
+    const blockOrigin = walletTree.blockOrigin;
+    const transactionRoot = walletTree.transactionRoot;
+    const firstSigner = walletTree.firstSigner;
+    const firstSignerPath = `44'/60'/235711'/${blockOrigin}'/0`;
+    const hdPathIndex = 0;
     // THE REGISTRY KEY IS THE POINTER: the mnemonic's canonical
     // m/44'/60'/0'/0/0 address. It funds nothing — the courier (a browser
     // wallet with its own mnemonic, in the wild) pays and signs createWallet,
@@ -456,7 +491,9 @@ async function renderDeployedBody({ viaLedger, balanceRoute }) {
       registryKey,
       firstSigner,
       firstSignerPath,
+      transactionRoot,
       hdPathIndex: String(hdPathIndex),
+      blockOrigin: String(blockOrigin),
       scheduleOrigin: String(minedSchedule.scheduleOrigin ?? await providerNow.getBlockNumber()),
       stipend: String(STIPEND_WEI),
       validityWindow: String(VALIDITY_WINDOW_BLOCKS),
@@ -495,7 +532,9 @@ async function renderDeployedBody({ viaLedger, balanceRoute }) {
         registryKey: String(pkg.registryKey),
         firstSigner: String(pkg.firstSigner),
         stipend: String(pkg.stipend),
+        transactionRoot: String(pkg.transactionRoot),
         hdPathIndex: String(pkg.hdPathIndex),
+        blockOrigin: String(pkg.blockOrigin),
         scheduleOrigin: String(pkg.scheduleOrigin),
         validityWindow: String(pkg.validityWindow),
         scheduleWidth: String(pkg.scheduleWidth),
@@ -567,6 +606,7 @@ async function openPairTab() {
 
 const BALANCE_HOOKS_SOFTWARE = {
   onSend: () => navigate(hashOf("softwareSend")),
+  onSetStipend: () => navigate(hashOf("softwareStipend")),
   onConnectLedger: openPairTab, // chooser must live in a real tab (chromium#40233645)
   onDisconnect: () => {
     // THE BUTTON ONLY ASKS: "Delete software
@@ -578,6 +618,7 @@ const BALANCE_HOOKS_SOFTWARE = {
 
 const BALANCE_HOOKS_LEDGER = {
   onSend: () => navigate(hashOf("ledgerSend")),
+  onSetStipend: () => navigate(hashOf("ledgerStipend")),
   onConnectLedger: openPairTab, // chooser must live in a real tab (chromium#40233645)
   onDisconnect: () => {
     // Same instrumentation as the software hook (one law, two lanes): the
@@ -677,6 +718,45 @@ async function ledgerMine({ count, onProgress }) {
   } finally {
     endInPageMine(signal);
   }
+}
+
+// THE LEDGER LANE'S WALLET TREE: the family stem comes from the Ledger
+// (m/44'/60'/235711'/<blockOrigin>'), the fold is the same SMP fan.
+async function ledgerWalletTree({ blockOrigin, onProgress }) {
+  const stemPath = `44'/60'/235711'/${blockOrigin}'`;
+  const stem = await new Promise((resolve, reject) => {
+    chrome.runtime.sendMessage({ kind: "ledgerStem", path: stemPath }, (r) => {
+      if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
+      if (!r?.result) return reject(new Error(r?.error?.message || "ledger family stem read failed"));
+      resolve(r.result);
+    });
+  });
+  const HDNodeWallet = ethers.HDNodeWallet;
+  const node = makeFastNode(stem.publicKey, stem.chainCode, HDNodeWallet, ethers.sha256, ethers.SigningKey);
+  const stemXpub = node.extendedKey;
+  const t0 = Date.now();
+  let folded = 0;
+  const count = 1 << 18;
+  const onSummit = (n) => {
+    folded += n;
+    onProgress?.({ phase: "wallet", done: folded, total: count, ms: Date.now() - t0 });
+  };
+  onProgress?.({ phase: "wallet", done: 0, total: count, ms: 0 });
+  const result = await walletFoldSMP({
+    stemXpub, width: count, partLeaves: 2048, cap: 8, onSummit,
+    spawn: async () => {
+      const w = new Worker(chrome.runtime.getURL("wallet-worker.js"));
+      return {
+        postMessage: (m) => w.postMessage(m),
+        set onmessage(f) { w.onmessage = f; },
+        set onerror(f) { w.onerror = f; },
+        terminate: () => w.terminate(),
+      };
+    },
+  });
+  return { transactionRoot: result.root, width: count, blockOrigin, stemXpub,
+           partSize: result.partSize, partRoots: result.partRoots,
+           firstSigner: walletFirstKey(stemXpub) };
 }
 
 // ============================================================================

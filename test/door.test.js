@@ -21,7 +21,7 @@ import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const src = readFileSync(join(here, "../src/obs.js"), "utf8");
+const src = readFileSync(join(here, "../src/core/obs.js"), "utf8");
 
 // chrome shim: one storage.local object, async get/set.
 let store = {};

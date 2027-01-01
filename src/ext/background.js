@@ -8,13 +8,13 @@
 // chrome.storage.session and the device transport is (re)built on demand.
 
 import { ethers, BrowserProvider, JsonRpcProvider } from "ethers";
-import { signPending } from "./pipelines.js";
-import { IFACE as PIPE_IFACE } from "./abi.js";
-import { readKingdom } from "./chain.js";
-import { stringifyErr } from "./util.js";
-import { ALARMS, WATCH_AFTER_MS, WATCH_REARM_MS, WATCH_STUCK_AFTER_MS, UNDERFUNDED_PERIOD_MIN, GEOM, SK, anchoredRight } from "./config.js";
-import { makeAudio } from "./audio.js";
-import { door, roomDoor, appendLine } from "./obs.js";
+import { signPending } from "../signing/pipelines.js";
+import { IFACE as PIPE_IFACE } from "../core/abi.js";
+import { readKingdom, signerPath } from "../core/chain.js";
+import { stringifyErr } from "../core/util.js";
+import { ALARMS, WATCH_AFTER_MS, WATCH_REARM_MS, WATCH_STUCK_AFTER_MS, UNDERFUNDED_PERIOD_MIN, GEOM, SK, anchoredRight } from "../core/config.js";
+import { makeAudio } from "../core/audio.js";
+import { door, roomDoor, appendLine } from "../core/obs.js";
 
 // Event topics, derived at load from the signature strings (BOGEYS: never
 // hand-typed — a topic is a regenerated value). The two events transact
@@ -28,10 +28,10 @@ const OUTCOME_TOPIC = ethers.keccak256(ethers.toUtf8Bytes("TransactionIsSuccess(
 // .
 
 // Chain context: ONE import, whole plugin (mode.js) — Sepolia production.
-import { getRpc, CHAIN_ID, WALLET, FAMILY, getCurrentWallet, REGISTRY } from "./mode.js";
-import { hasKeystore } from "./keystore.js";
-import { setLockBadge, clearLockBadge, SOFTWARE_SESSION_KEYS, softwareDeviceFromLocal } from "./devices.js";
-import { MESSAGE_LANE_STEM } from "./lane.js";
+import { getRpc, CHAIN_ID, WALLET, FAMILY, getCurrentWallet, REGISTRY } from "../core/mode.js";
+import { hasKeystore } from "../crypto/keystore.js";
+import { setLockBadge, clearLockBadge, SOFTWARE_SESSION_KEYS, softwareDeviceFromLocal } from "../crypto/devices.js";
+import { MESSAGE_LANE_STEM } from "../core/lane.js";
 // NOTE: the era-constant REGISTRY literal below is retired — the
 // registry follows mode.js (the Sepolia registry). Wallet-of-record
 // resolution queries THAT registry's walletOf(deviceCrown).
@@ -320,8 +320,9 @@ const DEVICE = {
 };
 
 // The device names the signer; we never recall it (derive, never store).
-async function deriveKing(i) {
-  const path = `${FAMILY}${i}`;
+// The lock-wallet path is m/44'/60'/235711'/<blockOrigin>'/<hdPathIndex>.
+async function deriveKing(blockOrigin, i) {
+  const path = signerPath(blockOrigin, i);
   const r = await deviceCall({ kind: "device:getAddress", path });
   return { path, address: r.address };
 }
@@ -733,6 +734,66 @@ async function handleScrapeRequest(params) {
   });
 }
 
+// THE LOCK PATH: the balance page's Lock button knocks {method:"lockRequest"};
+// the worker opens the SAME confirm window in its lock mode, the window signs
+// via lockPending, and the worker answers the hash. No parking on an undecided
+// lock (same reasoning as scrape: the intent is terminal).
+async function confirmLockWithUser(details) {
+  const done = waitFor("done", 300000);
+  await openConfirmWindow("succession-lock", details);
+  const msg = await done;
+  chrome.action.setBadgeText({ text: "" });
+  chrome.storage.session.remove(SK.PENDING_CONFIRM);
+  if (msg.hash) {
+    await afterBroadcast(msg.hash, null);
+    return msg.hash;
+  }
+  throw { code: 4001, message: msg.error || "rejected" };
+}
+
+async function handleLockRequest() {
+  const walletAddr = await resolveWallet();
+  const walletBalance = await provider.getBalance(walletAddr);
+  const kd = await readKingdom(provider, walletAddr);
+  return await confirmLockWithUser({
+    lock: true,
+    origin: null,
+    hdPathIndex: kd.hdPathIndex,
+    walletBalance: walletBalance.toString(),
+  });
+}
+
+// THE SET-STIPEND PATH: the balance page's Set Stipend button knocks
+// {method:"setStipendRequest", params:[newStipendWei]}; the worker opens the
+// SAME confirm window in its setStipend mode, the window signs via
+// setStipendPending, and the worker answers the hash.
+async function confirmSetStipendWithUser(details) {
+  const done = waitFor("done", 300000);
+  await openConfirmWindow("succession-setstipend", details);
+  const msg = await done;
+  chrome.action.setBadgeText({ text: "" });
+  chrome.storage.session.remove(SK.PENDING_CONFIRM);
+  if (msg.hash) {
+    await afterBroadcast(msg.hash, null);
+    return msg.hash;
+  }
+  throw { code: 4001, message: msg.error || "rejected" };
+}
+
+async function handleSetStipendRequest(newStipendWei) {
+  const walletAddr = await resolveWallet();
+  const walletBalance = await provider.getBalance(walletAddr);
+  const kd = await readKingdom(provider, walletAddr);
+  await confirmSetStipendWithUser({
+    setStipend: true,
+    origin: null,
+    newStipend: String(newStipendWei),
+    currentStipend: String(kd.stipend ?? "0"),
+    hdPathIndex: kd.hdPathIndex,
+    walletBalance: walletBalance.toString(),
+  });
+}
+
 // ---------- the ERC translation (D2): dapp send -> transact ----------
 // Dapp tx params arrive as hex strings (EIP-1193 convention). Normalize.
 function num(x) {
@@ -1131,6 +1192,81 @@ async function txLogAppend(entry) {
   await chrome.storage.local.set({ [SK.TX_LOG]: list });
 }
 
+// Chain-side detail for a mined tx, from the receipt, the tx and its block —
+// no debug namespace. Returns the extra fields the log entry can show:
+// the tx's own to/from, the block time, the real cost, the decoded call
+// (selector against the wallet ABI), and the logs it emitted.
+async function txChainDetail(hash, rc) {
+  const detail = {};
+  try {
+    const tx = await provider.getTransaction(hash);
+    if (tx) {
+      detail.txTo = tx.to ?? null;             // the wallet contract (or a plain target)
+      detail.txFrom = tx.from ?? null;         // the signer that sent it
+      // ethers' Transaction carries the calldata as `data` (raw RPC: `input`).
+      detail.txInput = tx.data ?? tx.input ?? null;
+      detail.txValue = tx.value != null ? String(tx.value) : null;
+      detail.txNonce = tx.nonce != null ? Number(tx.nonce) : null;
+      detail.txType = tx.type != null ? Number(tx.type) : null;
+    }
+    if (rc.blockNumber != null) {
+      try {
+        const b = await provider.send("eth_getBlockByNumber",
+          ["0x" + Number(typeof rc.blockNumber === "number" ? rc.blockNumber : parseInt(rc.blockNumber, 16)).toString(16), false]);
+        if (b?.timestamp) detail.blockTime = Number(b.timestamp) * 1000;
+      } catch { /* no block time — fine */ }
+    }
+    if (rc.gasUsed != null) detail.gasUsed = String(rc.gasUsed);
+    if (rc.effectiveGasPrice != null) detail.gasPriceWei = String(BigInt(rc.effectiveGasPrice));
+    if (rc.gasUsed != null && rc.effectiveGasPrice != null) {
+      try { detail.feeWei = (BigInt(rc.gasUsed) * BigInt(rc.effectiveGasPrice)).toString(); } catch { /* skip */ }
+    }
+    // The call: decode the top-level input against the wallet ABI when it
+    // matches (transact / lock / setStipend / scrape), else keep the selector.
+    const input = detail.txInput ?? "";
+    if (input.length >= 10) {
+      detail.selector = input.slice(0, 10);
+      try {
+        const iface = PIPE_IFACE;
+        const f = iface.getFunction(detail.selector);
+        if (f) {
+          detail.fn = f.name;
+          const args = iface.decodeFunctionData(f, input);
+          if (f.name === "transact") {
+            detail.fnArgs = { to: args[0], value: String(args[1]), data: args[2] };
+          } else if (f.name === "lock") {
+            detail.fnArgs = { nextSigner: args[0], proofLen: (args[1] || []).length };
+          } else if (f.name === "setStipend") {
+            detail.fnArgs = { newStipend: String(args[0]) };
+          } else if (f.name === "scrape") {
+            detail.fnArgs = { to: args[0] };
+          }
+        }
+      } catch { /* unparseable input — the selector still shows */ }
+    }
+    // Logs: count plus the decoded ERC-20 Transfer-shaped ones (topic0 ==
+    // the canonical Transfer signature). The chain's receipts carry these
+    // even when the call succeeded, so they describe what moved.
+    const TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+    const logs = rc.logs || [];
+    detail.logCount = logs.length;
+    detail.transfers = logs
+      .filter((lg) => (lg.topics?.[0] || "").toLowerCase() === TRANSFER && (lg.topics || []).length >= 3)
+      .map((lg) => ({
+        token: lg.address,
+        from: "0x" + (lg.topics[1] || "").slice(26),
+        to: "0x" + (lg.topics[2] || "").slice(26),
+        amount: (() => { try { return BigInt(lg.data || "0x0").toString(); } catch { return "0"; } })(),
+      }));
+    // The wallet's own event (lock) if present.
+    detail.signerChanged = logs.some((lg) =>
+      (lg.topics?.[0] || "").toLowerCase() === ROTATION_TOPIC.toLowerCase());
+  } catch (e) {
+    console.error("[tx-log] chain detail failed:", e?.message || e);
+  }
+  return detail;
+}
+
 // Ask the node for the inner-call failure of a FAILED cargo tx. The trace
 // API is namespace-gated (Geth needs --http.api …,debug; many RPCs never
 // serve it), so the answer is a small discriminated result: { available:
@@ -1180,26 +1316,32 @@ async function checkWatchedTx() {
   try {
     const rc = await provider.getTransactionReceipt(hash);
     if (rc) {
-      // MINED is not DELIVERED: under rotation-first, receipt.status records
-      // the ROTATION; the cargo's fate rides the TransactionIsSuccess(bool)
-      // outcome log (exactly one per transact that reaches the cargo call).
-      // A mined receipt with success=false is a cargo failure, not a success.
+      // THE VERDICT IS THE RECEIPT'S OWN STATUS (lock-wallet design): the old
+      // rotation-first contract carried a TransactionIsSuccess(bool) outcome
+      // log; the lock-wallet SerialWallet.transact emits no event, and
+      // SerialWallet.lock emits SignerIsChanged() only. So a mined receipt
+      // with status 1 IS delivery; status 0 is a revert. (An outcome log, if
+      // one is present — e.g. from a legacy contract — still wins when it says
+      // failure.)
       const outcomeLog = (rc.logs || []).find((lg) =>
         (lg.topics?.[0] || "").toLowerCase() === OUTCOME_TOPIC.toLowerCase());
-      const cargoOk = outcomeLog ? BigInt(outcomeLog.data || "0x0") !== 0n : null;
-      // The log entry: verdict from the outcome log, what-was-asked from the
+      const statusOk = (typeof rc.status === "number" ? rc.status : parseInt(rc.status, 16)) === 1;
+      const cargoOk = outcomeLog ? (BigInt(outcomeLog.data || "0x0") !== 0n && statusOk) : statusOk;
+      // The log entry: verdict from the receipt, what-was-asked from the
       // watched payload snapshot (to/value/data when the send carried one).
       const { [SK.WATCHED_PAYLOAD]: wp } = await chrome.storage.session.get([SK.WATCHED_PAYLOAD]);
+      const detail = await txChainDetail(hash, rc);
       const logEntry = {
         hash,
         block: typeof rc.blockNumber === "number" ? rc.blockNumber : parseInt(rc.blockNumber, 16),
         at: Date.now(),
         ok: cargoOk === true,
-        verdict: cargoOk, // null = mined without an outcome log (reverted before the cargo call)
+        verdict: cargoOk,
         gasUsed: rc.gasUsed != null ? String(rc.gasUsed) : null,
         to: wp?.to ?? null,
         value: wp?.value ?? null,
         data: wp?.data ?? null,
+        ...detail,
       };
       if (cargoOk === false) {
         console.log(`[tx-watch] MINED with cargo FAILURE: ${hash} (block ${rc.blockNumber})`);
@@ -1209,6 +1351,8 @@ async function checkWatchedTx() {
         await chrome.action.setBadgeText({ text: "!" });
         await chrome.action.setBadgeBackgroundColor({ color: "#d73a49" });
         closeTxStuckWindows();
+        // the lingering lock window hears the revert and closes itself
+        notifyConfirmWindows({ kind: "lock-mined", hash, ok: false });
         await audio.playSound("failure");
         await checkUnderfunded();
         return;
@@ -1223,6 +1367,8 @@ async function checkWatchedTx() {
       await chrome.alarms.clear(WATCH_ALARM);
       await chrome.action.setBadgeText({ text: "" }); // clear '!' — cleared below if underfunded
       closeTxStuckWindows();
+      // the lingering lock window hears the receipt and closes itself
+      notifyConfirmWindows({ kind: "lock-mined", hash, ok: true });
       await checkUnderfunded(); // balance changed — refresh the warning state
     } else {
       // Still unmined. THE GRACE: before WATCH_STUCK_AFTER_MS the tx is
@@ -1300,21 +1446,21 @@ async function clearStuckTx() {
   const provider2 = new JsonRpcProvider(await getRpc(), CHAIN_ID, { staticNetwork: true });
   const enc = (sig) => PIPE_IFACE.encodeFunctionData(sig, []);
   const w = await resolveWallet(); // the wallet of record, not the harness constant
-  const [signer, idx] = await Promise.all([
+  const [signer, idx, origin] = await Promise.all([
     provider2.call({ to: w, data: enc("signer()") }),
     provider2.call({ to: w, data: enc("hdPathIndex()") }),
+    provider2.call({ to: w, data: enc("blockOrigin()") }),
   ]);
   const crown = ethers.getAddress("0x" + signer.slice(26));
   const index = Number(idx);
-  const kingAddr = await DEVICE_ACTIVE.getAddress(`${FAMILY}${index}`);
+  const blockOrigin = Number(origin);
+  const kingPath = signerPath(blockOrigin, index);
+  const kingAddr = await DEVICE_ACTIVE.getAddress(kingPath);
   if (kingAddr.toLowerCase() !== crown.toLowerCase())
     return { ok: false, err: `crown mismatch: ${crown} vs ${kingAddr}` };
-  // the heir is the seat at the NEXT block's height — a fresh seat, never
-  // the old ordinal index+1 (the block clock names the seat)
-  const heirSeat = await provider2.getBlockNumber() + 1;
-  const heirAddr = await DEVICE_ACTIVE.getAddress(`${FAMILY}${heirSeat}`);
+  // the lock-wallet design: transact is a plain spend, no heir argument
   const data = PIPE_IFACE.encodeFunctionData("transact",
-    [pc.to, BigInt(pc.value || "0"), pc.data || "0x", heirAddr]);
+    [pc.to, BigInt(pc.value || "0"), pc.data || "0x"]);
   // Replacement nonce MUST be "latest": a pooled stuck tx inflates the
   // "pending" count by one, building the replacement at n+1 — a fresh tx
   // queued BEHIND the jam that looks successful while curing nothing.
@@ -1331,7 +1477,7 @@ async function clearStuckTx() {
     ...(sig ? { signature: sig } : {}),
   });
   const rawHexNoPrefix = build(null).unsignedSerialized.replace(/^0x/, "");
-  const dsig = await DEVICE_ACTIVE.signTransaction(`${FAMILY}${index}`, rawHexNoPrefix);
+  const dsig = await DEVICE_ACTIVE.signTransaction(kingPath, rawHexNoPrefix);
   const signedTx = build({
     r: "0x" + dsig.r, s: "0x" + dsig.s,
     v: typeof dsig.v === "number" ? dsig.v : parseInt(dsig.v, 10),
@@ -1375,7 +1521,21 @@ chrome.action.onClicked.addListener(async (tab) => {
 // -> failure. Nothing else sounds.
 const audio = makeAudio({ ensureOffscreen, log: (line) => console.log(line) });
 
-// Re-check on worker wake: a fresh session inherits the watch state.
+// Re-check on worker wake: a fresh session inherits the watch state. The
+// alarm may have been wiped by a reload while a watch was pending — re-arm
+// it from the stored hash so the receipt is still seen.
+(async () => {
+  try {
+    const { [SK.WATCHING_TX]: pending } = await chrome.storage.session.get([SK.WATCHING_TX]);
+    if (pending) {
+      const al = await chrome.alarms.get(WATCH_ALARM);
+      if (!al) {
+        await chrome.alarms.create(WATCH_ALARM, { when: Date.now() + WATCH_REARM_MS });
+        console.log(`[tx-watch] re-armed after wake: ${pending}`);
+      }
+    }
+  } catch (e) { console.error("[tx-watch] wake re-arm failed:", e?.message || e); }
+})();
 checkWatchedTx().catch?.(() => {});
 const UNDERFUNDED_ALARM = "underfunded-check";
 chrome.alarms.create(UNDERFUNDED_ALARM, { periodInMinutes: UNDERFUNDED_PERIOD_MIN }).catch?.(() => {});
@@ -1467,11 +1627,82 @@ const PAGE_HANDLERS = {
   // list: the local ring (newest first). dig: for a FAILED entry, ask the
   // node for the inner-call failure (debug/trace namespace); a node without
   // it answers { available: false } and the page says so honestly.
+  // LOCK STATUS (the balance page's Secured/Unlocked banner): CHAIN-DERIVED,
+  // not from the local txLog. "Unlocked" = the current signer key has sent a
+  // transaction since it became signer; the chain's word is its ACCOUNT
+  // NONCE: 0 = has never sent (Secured), >=1 = has sent (Unlocked). The
+  // timer's anchor is the signer's first tx: its hash/block are found by a
+  // bounded backward block scan (stops at the first hit; usually 1-2 blocks).
+  "lockStatus": (msg, sender, sendResponse) => {
+    (async () => {
+      const walletAddr = await resolveWallet();
+      const kd = await readKingdom(provider, walletAddr);
+      // the chain's own word: the signer's nonce (its outgoing tx count)
+      const nonce = await provider.getTransactionCount(kd.crown, "latest");
+      let unlockedAt = null, unlockedBlock = null;
+      if (nonce > 0) {
+        // find the signer's first tx (its nonce-0 tx): a bounded scan back
+        // from the head, stopping at the first block that carries a tx FROM
+        // the signer. Usually 1-2 blocks — a fresh unlock is right at the head.
+        // NOTE: ethers' getBlock(bn, true) still yields tx HASHES (strings) —
+        // the `true` only prefetches. Full tx objects (with `.from`) need the
+        // raw eth_getBlockByNumber(..., true) call via p.send.
+        const head = await provider.getBlockNumber();
+        const SCAN_MAX = 500; // blocks back — enough for any fresh unlock
+        const signerLc = kd.crown.toLowerCase();
+        for (let bn = head; bn >= Math.max(0, head - SCAN_MAX); bn--) {
+          try {
+            const blk = await provider.send("eth_getBlockByNumber", ["0x" + bn.toString(16), true]);
+            if (!blk || !blk.transactions) continue;
+            const tx = blk.transactions.find((t) =>
+              (typeof t === "string" ? "" : (t.from || "").toLowerCase()) === signerLc);
+            if (tx) {
+              unlockedBlock = bn;
+              unlockedAt = blk.timestamp ? Number(blk.timestamp) * 1000 : null;
+              break;
+            }
+          } catch { /* keep scanning */ }
+        }
+      }
+      return {
+        wallet: walletAddr,
+        signer: kd.crown,
+        hdPathIndex: kd.hdPathIndex,
+        blockOrigin: kd.blockOrigin,
+        signerNonce: nonce,
+        unlocked: nonce > 0,
+        unlockedAt,
+        unlockedBlock,
+      };
+    })()
+      .then((r) => sendResponse(r))
+      .catch((e) => sendResponse({ error: { message: e?.message || String(e) } }));
+    return true;
+  },
   "txLog": (msg, sender, sendResponse) => {
     (async () => {
       if ((msg.verb || "list") === "list") {
         const { [SK.TX_LOG]: list } = await chrome.storage.local.get([SK.TX_LOG]);
         return { list: Array.isArray(list) ? list : [] };
+      }
+      // detail: enrich a single entry from the chain (receipt + tx + block).
+      // Old entries predate the enrichment; this fills them in on demand
+      // and persists the result so the work is done once.
+      if (msg.verb === "detail") {
+        const hash = String(msg.hash || "");
+        if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) return { error: { message: "bad hash" } };
+        const { [SK.TX_LOG]: list } = await chrome.storage.local.get([SK.TX_LOG]);
+        const arr = Array.isArray(list) ? list : [];
+        const i = arr.findIndex((x) => x.hash === hash);
+        if (i < 0) return { error: { message: "not in the tx log" } };
+        const e = arr[i];
+        if (e.fn !== undefined || e.selector !== undefined) return { result: e };
+        const rc = await provider.getTransactionReceipt(hash).catch(() => null);
+        if (!rc) return { error: { message: "no receipt for this tx" } };
+        const detail = await txChainDetail(hash, rc);
+        arr[i] = { ...e, ...detail };
+        await chrome.storage.local.set({ [SK.TX_LOG]: arr });
+        return { result: arr[i] };
       }
       if (msg.verb === "dig") {
         const hash = String(msg.hash || "");
@@ -1615,8 +1846,9 @@ const PAGE_HANDLERS = {
   // ledgerjs call, boolChaincode on; the room contract honored (async work,
   // sendResponse, return true — first-responder law).
   "ledgerStem": (msg, sender, sendResponse) => {
-    slog("[ledgerStem] in", MESSAGE_LANE_STEM);
-    DEVICE.getStem(MESSAGE_LANE_STEM)
+    const stemPath = msg?.path || MESSAGE_LANE_STEM;
+    slog("[ledgerStem] in", stemPath);
+    DEVICE.getStem(stemPath)
       .then((stem) => sendResponse({ result: stem }))
       .catch((e) => {
         slog("[ledger-stem] FAILED: " + (e?.message || String(e)));
@@ -1736,6 +1968,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       .catch((e) => sendResponse({ error: { code: e.code ?? -32603, message: e.message ?? String(e) } }));
     return true;
   }
+  // THE LOCK BUTTON on the balance page: hand the wallet to the next key.
+  // Same sender-gate, same answer shape as scrape; the window confirms, the
+  // window signs via lockPending.
+  if (msg?.method === "lockRequest") {
+    if (sender.id !== chrome.runtime.id) return false;
+    handleLockRequest()
+      .then((result) => sendResponse({ result }))
+      .catch((e) => sendResponse({ error: { code: e.code ?? -32603, message: e.message ?? String(e) } }));
+    return true;
+  }
+  // THE SET-STIPEND BUTTON on the balance page: same sender-gate, same answer
+  // shape as lock; the window confirms, the window signs via setStipendPending.
+  if (msg?.method === "setStipendRequest") {
+    if (sender.id !== chrome.runtime.id) return false;
+    handleSetStipendRequest(msg.params?.[0])
+      .then((result) => sendResponse({ result }))
+      .catch((e) => sendResponse({ error: { code: e.code ?? -32603, message: e.message ?? String(e) } }));
+    return true;
+  }
   // Dapp relay: method-shaped messages FROM TABS (inpage -> SW). Pages
   // without a table entry fall through too — same shape as ever.
   if (sender.tab == null) return false; // dapp relay only from tabs
@@ -1755,7 +2006,7 @@ chrome.runtime.onMessageExternal?.addListener?.(() => {}); // reserved; not used
 // via PAGE_HANDLERS' kind-routed room. Production never imports this path.
 import { installProbeAlarmListener, probeArm, probeDisarm, probeStatus, probeQuantum,
          fixtureStart, fixtureStatus, fixtureReset, fixtureStep,
-         fixtureStepGated, ledgerFixtureAttach, setDeviceCall } from "./probes.js";
+         fixtureStepGated, ledgerFixtureAttach, setDeviceCall } from "../dev/probes.js";
 {
   setDeviceCall(deviceCall); // the probes' Ledger route rides the SW's proven offscreen hop
   installProbeAlarmListener();

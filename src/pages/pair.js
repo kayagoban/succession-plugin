@@ -36,7 +36,7 @@
 // body, same behavior, same receipts.
 // // @ledgerhq dependency removed (npm audit: it was the sole carrier of every advisory; the ledger lane rests and never bundled it). Re-add on lane resurrection.
 // import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
-import { obslog, setPageState, bootDerive } from "./pagekit.js";
+import { obslog, setPageState, bootDerive } from "../router/pagekit.js";
 
 const $ = (id) => document.getElementById(id);
 const LEDGER_VID = 0x2c97;

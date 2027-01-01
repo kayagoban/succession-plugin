@@ -21,7 +21,7 @@ import path from "path";
 // router / devices; real-library behaviour is pinned by the library's own
 // suite and by script-js tests that import the package directly).
 const swaps = {
-  "mock-device.js": readFileSync("src/mock-device.teststub.js", "utf8"),
+  "mock-device.js": readFileSync("src/teststub/mock-device.teststub.js", "utf8"),
 };
 const swapTeststubs = {
   name: "swap-teststubs",
@@ -42,9 +42,9 @@ await esbuild.build({
   platform: "neutral",
   external: ["ethers"],
   alias: {
-    "@ledgerhq/hw-transport-webusb": "./src/webusb.teststub.js",
-    "@ledgerhq/hw-app-eth": "./src/ethapp.teststub.js",
-    "succession-library-js": "./src/succession-library-js.teststub.js",
+    "@ledgerhq/hw-transport-webusb": "./src/teststub/webusb.teststub.js",
+    "@ledgerhq/hw-app-eth": "./src/teststub/ethapp.teststub.js",
+    "succession-library-js": "./src/teststub/succession-library-js.teststub.js",
   },
   plugins: [swapTeststubs],
   outExtension: { ".js": ".mjs" },

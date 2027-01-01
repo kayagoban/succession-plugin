@@ -21,15 +21,15 @@
 // suspenders pin: an unexpected pathname logs loudly instead of guessing.
 
 import { ethers, JsonRpcProvider } from "ethers";
-import { signPending, signMessagePending, scrapePending } from "./pipelines.js";
+import { signPending, signMessagePending, scrapePending, lockPending, setStipendPending } from "../signing/pipelines.js";
 import { underfundCheck, serialSignPersonal, serialSignTypedData, makeProofBuilder, VALIDITY_WINDOW_BLOCKS, windowOfJS, MESSAGE_LANE_ROOT, anchorArtifact, makeLeanArtifact, xpubForLane } from "succession-library-js";
 // // @ledgerhq dependency removed (npm audit: it was the sole carrier of every advisory; the ledger lane rests and never bundled it). Re-add on lane resurrection.
 // import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
-import { getRpc, CHAIN_ID, WALLET, FAMILY, REGISTRY } from "./mode.js";
-import { getCurrentWallet } from "./mode.js";
-import { effectiveDevice } from "./devices.js";
-import { balanceDataBare, attachWatermark } from "./screens.js";
-import { obslog, installErrorTrap } from "./obs.js";
+import { getRpc, CHAIN_ID, WALLET, FAMILY, REGISTRY } from "../core/mode.js";
+import { getCurrentWallet } from "../core/mode.js";
+import { effectiveDevice } from "../crypto/devices.js";
+import { balanceDataBare, attachWatermark } from "./balance.js";
+import { obslog, installErrorTrap } from "../core/obs.js";
 
 installErrorTrap("confirm");
 
@@ -260,6 +260,129 @@ function confirmMode(pc) {
       $("apr").textContent = "\u2713";
       signing = true;
       try { await doSerialSign(pc); } catch (e) {
+        finish({ kind: "done", error: e?.message || String(e) });
+      }
+    };
+    armConfirmFit();
+    return;
+  }
+  // THE LOCK MODE (the lock-wallet design's rotation): hand the wallet to
+  // the next key in the committed list.
+  if (pc.lock) {
+    document.body.innerHTML = `
+    <h1>Lock the wallet?</h1>
+    <div class="addr" id="bal">${pc.walletBalance ? fmtEth(pc.walletBalance) : "…"}</div>
+    <div class="row"><span>current key</span><span class="v">index ${pc.hdPathIndex ?? "?"}</span></div>
+    <div class="row"><span>next key</span><span class="v">index ${pc.hdPathIndex != null ? Number(pc.hdPathIndex) + 1 : "?"} — the committed list</span></div>
+    <div class="note">Locking hands the wallet to the next key in its committed list, proven against the wallet's transactionRoot. The new key becomes the signer; the stipend follows. After this the old key can no longer spend.</div>
+    <div class="btns"><button id="rej">Cancel</button><button id="apr">Sign Lock</button></div>`;
+    attachWatermark();
+    // THE PENDING STATE: after Sign Lock is clicked and the tx broadcast, the
+    // window stays open showing the tx as PENDING until the worker's tx-watch
+    // sees the receipt (or the revert). The worker funnels
+    // { kind: "lock-mined", hash, ok } here; the listener below closes it.
+    const showLockPending = (hash) => {
+      document.body.innerHTML = `
+      <h1>Lock submitted</h1>
+      <div class="row"><span>status</span><span class="v" id="lockPendState">waiting for the chain…</span></div>
+      <div class="row"><span>tx</span><span class="v" id="lockPendHash">${hash}</span></div>
+      <div class="note" id="lockPendNote">The lock is in the mempool. This window will close on its own once the transaction is mined.</div>`;
+      attachWatermark();
+    };
+    window.__lockPending = showLockPending;
+    window.__onLockMined = (msg) => {
+      const el = document.getElementById("lockPendState");
+      if (msg.ok === false) {
+        if (el) { el.textContent = "reverted"; el.style.color = "#e74c3c"; }
+        const note = document.getElementById("lockPendNote");
+        if (note) note.textContent = "The lock transaction reverted. The wallet is unchanged.";
+        window.__lockMined?.({ kind: "lock-mined", ok: false });
+        return;
+      }
+      if (el) { el.textContent = "mined \u2713"; el.style.color = "#2ecc71"; }
+      const note = document.getElementById("lockPendNote");
+      if (note) note.textContent = "The wallet has been handed to the next key. Closing…";
+      window.__lockMined?.({ kind: "lock-mined", ok: true });
+      // the worker already consumed the "done" (it moved on to the tx
+      // watch) — this is just our own close; abandoning=true keeps the
+      // beforeunload close from reading as a rejection.
+      abandoning = true;
+      setTimeout(() => window.close(), 900);
+    };
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (msg?.kind === "lock-mined") window.__onLockMined(msg);
+      return false;
+    });
+    (async () => {
+      const myWallet = await getCurrentWallet();
+      try { $("bal").textContent = fmtEth(await provider.getBalance(myWallet || WALLET)); }
+      catch { $("bal").textContent = "?"; }
+    })();
+    $("rej").onclick = () => finish({ kind: "done", error: "User rejected the transaction" });
+    $("apr").onclick = async () => {
+      $("apr").disabled = true;
+      $("rej").disabled = true;
+      let unlocked = true;
+      try {
+        const gate = await chrome.runtime.sendMessage({ kind: "signUnlockGate" });
+        unlocked = !!gate?.ok;
+      } catch { unlocked = false; }
+      if (!unlocked) {
+        $("apr").disabled = false; $("rej").disabled = false;
+        return;
+      }
+      $("apr").style.background = "#2ecc71";
+      $("apr").style.color = "#fff";
+      $("apr").textContent = "\u2713";
+      signing = true;
+      try {
+        await doSign();
+      } catch (e) {
+        finish({ kind: "done", error: e?.message || String(e) });
+      }
+    };
+    armConfirmFit();
+    return;
+  }
+  // THE SET-STIPEND MODE: change the per-action allowance the contract pays
+  // the next signer. Same shape as the lock mode: one signed call from the
+  // current signer straight at the wallet.
+  if (pc.setStipend) {
+    const cur = Number(pc.currentStipend || 0) / 1e18;
+    const next = Number(pc.newStipend || 0) / 1e18;
+    document.body.innerHTML = `
+    <h1>Set the stipend?</h1>
+    <div class="addr" id="bal">${pc.walletBalance ? fmtEth(pc.walletBalance) : "…"}</div>
+    <div class="row"><span>current stipend</span><span class="v">${cur.toFixed(4)} ETH</span></div>
+    <div class="row"><span>new stipend</span><span class="v">${next.toFixed(4)} ETH</span></div>
+    <div class="note">The stipend is the per-action allowance the contract pays the next signer so schedule signatures never need ETH of their own. Changing it takes one signed call from the current signer; the new amount takes effect from the next lock.</div>
+    <div class="btns"><button id="rej">Cancel</button><button id="apr">Sign Set Stipend</button></div>`;
+    attachWatermark();
+    (async () => {
+      const myWallet = await getCurrentWallet();
+      try { $("bal").textContent = fmtEth(await provider.getBalance(myWallet || WALLET)); }
+      catch { $("bal").textContent = "?"; }
+    })();
+    $("rej").onclick = () => finish({ kind: "done", error: "User rejected the transaction" });
+    $("apr").onclick = async () => {
+      $("apr").disabled = true;
+      $("rej").disabled = true;
+      let unlocked = true;
+      try {
+        const gate = await chrome.runtime.sendMessage({ kind: "signUnlockGate" });
+        unlocked = !!gate?.ok;
+      } catch { unlocked = false; }
+      if (!unlocked) {
+        $("apr").disabled = false; $("rej").disabled = false;
+        return;
+      }
+      $("apr").style.background = "#2ecc71";
+      $("apr").style.color = "#fff";
+      $("apr").textContent = "\u2713";
+      signing = true;
+      try {
+        await doSign();
+      } catch (e) {
         finish({ kind: "done", error: e?.message || String(e) });
       }
     };
@@ -838,7 +961,31 @@ async function doSign() {
     FAMILY,
   };
   const { pendingConfirm: pc } = await chrome.storage.session.get(["pendingConfirm"]);
-  if (pc.scrape) {
+  if (pc.lock) {
+    const hash = await lockPending(signCfg, announce, await effectiveDevice(CHAIN_ID));
+    announce("SUBMITTED: " + hash);
+    // LINGER: unlike the other modes the lock window does NOT close on
+    // submit — it stays up showing the tx as PENDING until the worker's
+    // tx-watch sees the receipt (or the revert). Steps:
+    //  1. tell the worker the hash (its waitFor("done") resolves, it arms
+    //     the tx watch and the receipt poller);
+    //  2. paint the pending state and keep the window open;
+    //  3. the worker sends { kind: "lock-mined", ok, hash } when the
+    //     receipt lands — the listener closes the window then.
+    chrome.runtime.sendMessage({ kind: "done", hash }).catch?.(() => {});
+    abandoning = true; // our own close must not read as a rejection
+    window.__lockPending?.(hash);
+    window.__lockHash = hash;
+    await new Promise((resolve) => {
+      window.__lockMined = resolve;
+      setTimeout(() => resolve({ kind: "lock-timeout" }), 600000);
+    });
+    return;
+  } else if (pc.setStipend) {
+    const hash = await setStipendPending(signCfg, pc.newStipend, announce, await effectiveDevice(CHAIN_ID));
+    announce("SUBMITTED: " + hash);
+    finish({ kind: "done", hash });
+  } else if (pc.scrape) {
     const hash = await scrapePending(pc.to, signCfg, announce, await effectiveDevice(CHAIN_ID));
     announce("SUBMITTED: " + hash);
     finish({ kind: "done", hash });

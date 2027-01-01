@@ -16,8 +16,8 @@ import { fileURLToPath } from "url";
 const here = dirname(fileURLToPath(import.meta.url));
 const srcDir = join(here, "../src");
 
-const gen = readFileSync(join(srcDir, "constants.gen.js"), "utf8");
-const mode = readFileSync(join(srcDir, "mode.js"), "utf8");
+const gen = readFileSync(join(srcDir, "core/constants.gen.js"), "utf8");
+const mode = readFileSync(join(srcDir, "core/mode.js"), "utf8");
 
 const genValue = (name) => {
   const m = gen.match(new RegExp(`export const ${name} = (?:"([^"]+)"|(\\d+))`));
@@ -42,7 +42,7 @@ test("constants: mode.js imports the generated values and restates none", () => 
 
 test("constants: mode.js re-exports exactly the generated values", async () => {
   // import mode.js (ESC: its chrome refs are all in try/catch or lazy)
-  const m = await import(join(srcDir, "mode.js"));
+  const m = await import(join(srcDir, "core/mode.js"));
   for (const name of ["RPC", "CHAIN_ID", "WALLET", "REGISTRY", "FAMILY"]) {
     assert.equal(m[name], genValue(name), `mode.js ${name} must equal constants.gen.js ${name}`);
   }

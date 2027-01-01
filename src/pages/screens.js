@@ -31,18 +31,20 @@
 // The gate itself (which screen on boot) stays in popup.js — this module is
 // the screens, not the decision.
 
-import { getRpc, getCurrentWallet, CHAIN_ID, WALLET, FAMILY, SEPOLIA_SETUP_KEY, REGISTRY } from "./mode.js";
-import { mineSchedule, mineFromXpub, xpubForLane, makeLeanArtifact, STIPEND_WEI, VALIDITY_WINDOW_BLOCKS, MAX_HEIGHT_AHEAD_BLOCKS, MESSAGE_LANE_ROOT, windowStartJS } from "succession-library-js";
-import { REGISTRY_IFACE } from "./abi.js";
+import { getRpc, getCurrentWallet, CHAIN_ID, WALLET, FAMILY, SEPOLIA_SETUP_KEY, REGISTRY } from "../core/mode.js";
+import { mineSchedule, mineFromXpub, xpubForLane, makeLeanArtifact, STIPEND_WEI, VALIDITY_WINDOW_BLOCKS, MAX_HEIGHT_AHEAD_BLOCKS, MESSAGE_LANE_ROOT, windowStartJS,
+         walletStemXpub, walletFoldSMP, walletFirstKey } from "succession-library-js";
+import { REGISTRY_IFACE } from "../core/abi.js";
 import { ethers, JsonRpcProvider } from "ethers";
-import { createSoftwareWallet, loadMnemonic } from "./keystore.js";
-import { TOKENS } from "./constants.gen.js";
-import { setSoftwareDevice, clearSoftwareDevice, hasSoftwareDevice, ledgerPresent, effectiveDevice } from "./devices.js";
-import { obslog } from "./obs.js";
-import { wizButtons } from "./pagekit.js";
+import { createSoftwareWallet, loadMnemonic } from "../crypto/keystore.js";
+import { TOKENS } from "../core/constants.gen.js";
+import { setSoftwareDevice, clearSoftwareDevice, hasSoftwareDevice, ledgerPresent, effectiveDevice } from "../crypto/devices.js";
+import { obslog } from "../core/obs.js";
+import { wizButtons } from "../router/pagekit.js";
 // // @ledgerhq dependency removed (npm audit: it was the sole carrier of every advisory; the ledger lane rests and never bundled it). Re-add on lane resurrection.
 // import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
 import { $, trace, NET_NAME } from "./screens-internals.js";
+import { attachWatermark } from "./balance.js";
 import { viewGenesisPending, viewTxAcceptance } from "./views.js";
 import { foldCoordinator, makeLeanArtifactFast } from "succession-library-js";
 
@@ -110,11 +112,6 @@ const provider = new Proxy({}, {
 // The registry (a SerialRootBuilder) is the ONLY fold oracle, everywhere —
 // and since there is no ORACLE name either: REGISTRY is the word.
 const COMPUTE_ROOT_ADDRESS = REGISTRY;
-const fmtEth = (wei) => (Number(wei) / 1e18).toFixed(4) + " ETH";
-
-const ERC20_BAL = "0x70a08231"; // balanceOf(address)
-const fmtToken = (raw, decimals) =>
-  (Number(raw) / 10 ** decimals).toLocaleString("en-US", { maximumFractionDigits: 6 });
 
 // ----------------------------------------------------------------- warning
 
@@ -631,11 +628,12 @@ export function renderGenesisPending(onNext, onCancel, opts = {}) {
   // summits in log levels. Base-shift-correct by construction (each part
   // carries its own getSize(offset) shift; the merge runs at the origin).
   const xpub = opts.mnemonic ? xpubForLane(opts.mnemonic) : undefined;
+  let walletTreeArt = null;
   // THE STOP-WIRED MINE: the promise is kept,
   // so Back can terminate the worker FIRST, then navigate — no orphaned
   // folding in the dark.
   return viewGenesisPending({
-    note: "Your wallet is being prepared. 4 years' worth of signing addresses will be mined and folded into a single cryptographic commitment.",
+    note: "Your wallet is being prepared. 4 years' worth of signing addresses will be mined and folded into a single cryptographic commitment, along with the wallet's key list.",
     runMine: async (onProgress) => {
       const mine = opts.mine || defaultMine;
       // THE SCHEDULE'S ORIGIN IS READ ONCE, HERE: the block the schedule
@@ -652,11 +650,66 @@ export function renderGenesisPending(onNext, onCancel, opts = {}) {
         onProgress,
       });
     },
+    // THE WALLET'S KEY LIST (the second product): the family lane
+    // m/44'/60'/235711'/<blockOrigin>'/<index>, 2^18 leaves. blockOrigin is
+    // the deploy block, read here once — the collision-breaker for the seat.
+    runWalletTree: (opts.mnemonic || opts.ledgerWalletTree) ? async (onProgress) => {
+      const blockOrigin = opts.blockOrigin ?? await (await makeRpcProvider()).getBlockNumber();
+      if (opts.ledgerWalletTree) {
+        walletTreeArt = await opts.ledgerWalletTree({ blockOrigin, onProgress });
+      } else {
+        walletTreeArt = await buildWalletTree({ mnemonic: opts.mnemonic, blockOrigin, onProgress });
+      }
+      return walletTreeArt;
+    } : undefined,
     // : Back = KILL THE MINE DIRECTLY (the worker
     // registry, no promise choreography), THEN navigate to choice.
     onCancel: () => { stopActiveMiner(); onCancel(); },
-    onNext: (art) => onNext({ ...opts, schedule: art }),
+    onNext: (art) => onNext({ ...opts, schedule: art, walletTree: walletTreeArt }),
   });
+}
+
+// THE WALLET'S KEY LIST (the genesis step after the schedule): the family
+// lane m/44'/60'/235711'/<blockOrigin>'/<index>, 2^18 leaves, folded by the
+// same SMP fan as the schedule mine — a small part per worker, the pool
+// across the cores. Records blockOrigin (the deploy block, read once here)
+// and transactionRoot (the fold) for createWallet and for the wallet's life.
+export const WALLET_TREE_WIDTH = 1 << 18;   // 262,144 keys
+export const WALLET_TREE_PART = 2048;
+
+async function walletTreeMine({ mnemonic, blockOrigin, count, partLeaves, onProgress }) {
+  const t0 = Date.now();
+  let folded = 0;
+  const onSummit = (n) => {
+    folded += n;
+    onProgress?.({ phase: "wallet", done: folded, total: count, ms: Date.now() - t0 });
+  };
+  onProgress?.({ phase: "wallet", done: 0, total: count, ms: 0 });
+  const stemXpub = walletStemXpub(mnemonic, blockOrigin);
+  const result = await walletFoldSMP({
+    stemXpub, width: count, partLeaves,
+    cap: 8,
+    onSummit,
+    spawn: async () => {
+      const w = new Worker(chrome.runtime.getURL("wallet-worker.js"));
+      return {
+        postMessage: (m) => w.postMessage(m),
+        set onmessage(f) { w.onmessage = f; },
+        set onerror(f) { w.onerror = f; },
+        terminate: () => w.terminate(),
+      };
+    },
+  });
+  return { transactionRoot: result.root, width: count, blockOrigin, stemXpub,
+           partSize: result.partSize, partRoots: result.partRoots,
+           firstSigner: walletFirstKey(stemXpub) };
+}
+
+// The genesis screen shows BOTH products: the message schedule (the existing
+// mine) and the wallet's key list (this fold), each with its own bar.
+export async function buildWalletTree({ mnemonic, blockOrigin, count = WALLET_TREE_WIDTH,
+                                        partLeaves = WALLET_TREE_PART, onProgress }) {
+  return walletTreeMine({ mnemonic, blockOrigin, count, partLeaves, onProgress });
 }
 
 // The funding amount the deployment transaction carries. The project default
@@ -755,8 +808,8 @@ export function renderTxAcceptance(onSign, onCancel, opts = {}) {
   const rows = [
     ["target", `SuccessionRegistry (${REGISTRY})`],
     ["call", "createWallet()"],
-    ["firstSigner", `${FAMILY}<hdPathIndex> → (deriving…)`],
-    ["hdPathIndex", `${opts.hdPathIndex ?? "(read at sign)"} — the block the client read`],
+    ["firstSigner", `44'/60'/235711'/<blockOrigin>'/0 → (deriving…)`],
+    ["blockOrigin", `${opts.blockOrigin ?? "(read at sign)"} — the block the client read`],
     ["scheduleOrigin", `${opts.scheduleOrigin ?? "(from the mine)"}`],
     ["funding (msg.value)", `${amountEth} ETH`],
     ["stipend", fmtEth4(STIPEND_WEI)],
@@ -774,16 +827,17 @@ export function renderTxAcceptance(onSign, onCancel, opts = {}) {
     note: "These are the values that will be submitted. Sign authorises the device to sign and the wallet to be deployed.",
     onSign: async () => {
       const dev = await effectiveDevice(CHAIN_ID);
-      // THE BLOCK CLOCK NAMES THE SEAT: read the current block (x), derive
-      // the first signer at m/44'/60'/235711'/0/<x>, hand both to createWallet.
-      const hdPathIndex = opts.hdPathIndex ?? await (await makeRpcProvider()).getBlockNumber();
-      const firstSignerPath = `${FAMILY}${hdPathIndex}`;
+      // THE DEPLOY BLOCK NAMES THE FAMILY: read the current block (x), derive
+      // the first signer at m/44'/60'/235711'/<x>'/0, hand both to createWallet.
+      const blockOrigin = opts.blockOrigin ?? await (await makeRpcProvider()).getBlockNumber();
+      const firstSignerPath = `44'/60'/235711'/${blockOrigin}'/0`;
       const addr = await dev.getAddress(firstSignerPath);
       const row = document.querySelector('[data-k="firstSigner"]');
       if (row) row.textContent = `${firstSignerPath} → ${addr}`;
       opts.firstSigner = addr; opts.firstSignerPath = firstSignerPath;
-      opts.hdPathIndex = hdPathIndex;
-      opts.scheduleOrigin = opts.scheduleOrigin ?? opts.schedule?.scheduleOrigin ?? hdPathIndex;
+      opts.blockOrigin = blockOrigin;
+      opts.hdPathIndex = opts.hdPathIndex ?? 0;
+      opts.scheduleOrigin = opts.scheduleOrigin ?? opts.schedule?.scheduleOrigin ?? blockOrigin;
       onSign(opts);
     },
     onCancel,
@@ -939,658 +993,6 @@ export function renderUnlockPrompt(onUnlocked) {
   };
 }
 
-// ---------------------------------------------------------- balance surface
-
-// Buttons placed per UI conventions: Disconnect/Connect-
-// Ledger at the TOP, Explorer at the foot, Send at the very bottom. The
-// wording of the top button follows the ACTIVE DEVICE$1
-// on the software wallet it invites the other connection.
-export function addTopButton(label, onclick) {
-  const btn = document.createElement("button");
-  btn.textContent = label;
-  // "Disconnect" is a destructive act (ends the session, forgets the
-  // Ledger grant) — red, so it never reads as disabled chrome. The
-  // other wording ("Plug in Ledger") keeps the neutral grey.
-  const destructive = label === "Disconnect" || label === "Delete software wallet";
-  const bg = destructive ? "#c0392b" : "#333";
-  const fg = destructive ? "#fff" : "#ccc";
-  btn.style.cssText = `width:100%;margin-bottom:10px;padding:7px;border:0;border-radius:6px;background:${bg};color:${fg};font-size:12px;cursor:pointer;`;
-  btn.dataset.balbtn = "1"; // enterBalanceMode's idempotence marker: it clears exactly these
-  btn.onclick = onclick;
-  document.body.insertBefore(btn, document.body.firstChild);
-}
-
-export function addFootButton(label, onclick, opts = {}) {
-  const btn = document.createElement("button");
-  btn.textContent = label;
-  const color = opts.accent ? "#6d4aff" : "#222";
-  const textColor = opts.accent ? "#fff" : "#9a8fd8";
-  btn.style.cssText = `width:100%;margin-top:10px;padding:7px;border:0;border-radius:6px;background:${color};color:${textColor};font-size:12px;cursor:pointer;`;
-  btn.dataset.balbtn = "1"; // enterBalanceMode's idempotence marker: it clears exactly these
-  btn.onclick = onclick;
-  document.body.appendChild(btn);
-}
-
-// The balance scaffold is popup.html's body. Flow screens replace body's
-// innerHTML wholesale, so any path from a flow screen into balanceMode must
-// rebuild the scaffold first — one repair point, every caller covered
-// (live-fire find,: the phrase-continue exit rendered nothing and
-// the poll loop spammed "Cannot set properties of null").
-// THE CHAIN'S OWN NAME from the provider (never a constant —
-// order): net.name from getNetwork, chainId fallback.
-async function chainNameFromProvider() {
-  try {
-    const net = await new JsonRpcProvider(await getRpc()).getNetwork();
-    const n = net.name && String(net.name).toLowerCase() !== "unknown" ? String(net.name) : null;
-    return n || `Chain ${net.chainId}`;
-  } catch (e) {
-    obslog("popup", "netNameProbeFail", String(e?.message || e));
-    return NET_NAME[CHAIN_ID] || `Chain ${CHAIN_ID}`;
-  }
-}
-
-// WALLET WATERMARK: the chain's name across the
-// page — pale white-green, transparent, rotated -45°, click-through.
-// Shared by the balance view and the send dialog (the one send view both
-// lanes reuse).
-export function attachWatermark() {
-  const wm = document.createElement("div");
-  wm.id = "watermark";
-  wm.style.cssText = "position:fixed;inset:0;pointer-events:none;user-select:none;overflow:hidden;" +
-    "display:flex;align-items:center;justify-content:center;z-index:0;";
-  const wmt = document.createElement("div");
-  wmt.id = "watermarkText";
-  wmt.style.cssText = "font:900 15vw/1 system-ui,sans-serif;letter-spacing:0.08em;white-space:nowrap;" +
-    "color:rgba(210,255,225,0.10);transform:rotate(-45deg);text-transform:uppercase;";
-  wm.appendChild(wmt);
-  document.body.appendChild(wm);
-  chainNameFromProvider().then((n) => { if (wmt.isConnected) wmt.textContent = n; });
-  return wmt;
-}
-
-// ---- PENDING INTENTS (feature 1, -------------------
-// Undecided signing requests (confirm timeout, window closed, unlock refusal)
-// park in the worker; this readout lives under the SuccessionWallet variables
-// block on BOTH lanes' balance pages — one section, no new route hash.
-// Replay rides the worker's pendingIntents room: the item is dequeued first,
-// then the ORIGINAL confirm window reopens (same sign pipeline, same watch).
-// Verbs: list / clear / replay (the room owns the shapes; wire-contract notes
-// the {result}/{error} wrap on page kinds).
-function pendingRoom(msg) {
-  return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ kind: "pendingIntents", ...msg }, (res) => {
-      if (chrome.runtime.lastError) return resolve({ error: { message: chrome.runtime.lastError.message } });
-      resolve(res || {});
-    });
-  });
-}
-
-function txLogRoom(msg) {
-  return new Promise((resolve) => {
-    chrome.runtime.sendMessage({ kind: "txLog", ...msg }, (res) => {
-      if (chrome.runtime.lastError) return resolve({ error: { message: chrome.runtime.lastError.message } });
-      resolve(res || {});
-    });
-  });
-}
-
-// RECENT TRANSACTIONS — the plugin's own sent-tx log (txLog in the worker).
-// Success rows are one line; a FAILED row can be opened to ask the node for
-// the inner-call failure (the trace dig — what Etherscan doesn't show for
-// this wallet class). A node with no trace namespace answers honestly.
-// The open details (the digs) SURVIVE the balance page's 6s poll: the poll
-// rebuilds #txLog wholesale (renderTxLog), so the dig result is cached by
-// hash and re-shown on every rebuild — the details do not collapse.
-const _txDig = new Map(); // hash → { open: bool, html: string }
-
-export async function renderTxLog() {
-  const box = $("txLog");
-  if (!box) return;
-  const res = await txLogRoom({ verb: "list" });
-  const error = res?.error;
-  const list = res?.list || res?.result?.list || [];
-  box.innerHTML = "";
-  if (error) {
-    box.innerHTML = `<div style="color:#888;font-size:12px;">tx log unavailable: ${error.message || ""}</div>`;
-    return;
-  }
-  if (!list.length) {
-    box.innerHTML = `<div style="color:#888;font-size:12px;">no transactions sent from this plugin yet</div>`;
-    return;
-  }
-  for (const e of list) {
-    const row = document.createElement("div");
-    row.style.cssText = "border:1px solid #2a2440;border-radius:6px;padding:6px 8px;margin:6px 0;font-size:12px;";
-    const when = new Date(e.at).toLocaleString();
-    const verdict = e.verdict === true ? `<span style="color:#4caf50;">success</span>`
-      : e.verdict === false ? `<span style="color:#d73a49;">FAILED</span>`
-      : `<span style="color:#e67e22;">reverted before cargo</span>`;
-    const what = e.to ? `to ${String(e.to).slice(0, 10)}…` : "(no target recorded)";
-    row.innerHTML = `<div style="display:flex;justify-content:space-between;gap:8px;">
-        <span style="color:#fff;">${what} — ${verdict}</span>
-        <span style="color:#888;flex:none;">block ${e.block ?? "?"}</span>
-      </div>
-      <div style="color:#888;">${e.hash.slice(0, 18)}… · ${when}${e.gasUsed ? " · gas " + e.gasUsed : ""}</div>`;
-    if (e.verdict === false || e.verdict === null) {
-      const det = document.createElement("button");
-      det.textContent = "details";
-      det.style.cssText = "margin-top:6px;background:#333;color:#9a8fd8;border:0;border-radius:4px;padding:4px 10px;font-size:12px;cursor:pointer;";
-      const out = document.createElement("div");
-      out.style.cssText = "color:#aaa;margin-top:6px;white-space:pre-wrap;font-size:11px;padding-left:14px;";
-      const remembered = _txDig.get(e.hash);
-      if (remembered?.html) out.textContent = remembered.html;
-      const show = (html) => { _txDig.set(e.hash, { open: true, html }); out.textContent = html; };
-      det.onclick = async () => {
-        const cur = _txDig.get(e.hash);
-        if (cur?.open) { _txDig.set(e.hash, { open: false, html: "" }); out.textContent = ""; return; }
-        det.disabled = true; det.textContent = "digging…";
-        const { result: d, error: err } = await txLogRoom({ verb: "dig", hash: e.hash });
-        det.disabled = false; det.textContent = "details";
-        if (err) { show("dig failed: " + (err.message || "")); return; }
-        if (d?.notFailed) { show("this tx did not fail"); return; }
-        if (!d?.available) {
-          show(d?.pruned
-            ? "cause not available: the node has pruned this tx's historical state (only recent blocks are traceable)."
-            : "cause not available: the RPC node exposes no trace API (debug_traceTransaction / trace_transaction).");
-          return;
-        }
-        if (d.error) {
-          show("inner call failed: " + d.error
-            + (d.revertData ? "\nrevert data: " + String(d.revertData).slice(0, 200) : "")
-            + (d.gasUsed ? "\ninner gas used: " + (() => { try { return BigInt(d.gasUsed).toString(); } catch { return d.gasUsed; } })() : ""));
-        } else {
-          show("trace available, but no failing frame was found.");
-        }
-      };
-      row.appendChild(det);
-      row.appendChild(out);
-    }
-    box.appendChild(row);
-  }
-}
-
-export async function renderPendingIntents() {
-  const box = $("pendingIntents");
-  if (!box) return;
-  const { result, error } = await pendingRoom({ verb: "list" });
-  const list = result?.list || [];
-  box.innerHTML = "";
-  if (error) {
-    box.innerHTML = `<div class="pi-empty" style="color:#888;font-size:12px;">pending list unavailable: ${error.message || ""}</div>`;
-    return;
-  }
-  if (!list.length) {
-    box.innerHTML = `<div class="pi-empty" style="color:#888;font-size:12px;">no undecided signing requests</div>`;
-    return;
-  }
-  for (const item of list) {
-    const row = document.createElement("div");
-    row.style.cssText = "border:1px solid #2a2440;border-radius:6px;padding:6px 8px;margin:6px 0;font-size:12px;";
-    const age = Math.max(0, Math.round((Date.now() - item.addedAt) / 1000));
-    const min = Math.floor(age / 60), sec = age % 60;
-    const what = item.isMessage
-      ? `sign message — ${item.messagePreview || "personal_sign"}`
-      : `send — to ${(item.to || "").slice(0, 10)}… value ${Number(item.value || 0) / 1e18} ETH`;
-    row.innerHTML = `<div style="display:flex;justify-content:space-between;gap:8px;">
-        <span style="color:#fff;">${what}</span>
-        <span style="color:#888;flex:none;">${min}m${String(sec).padStart(2, "0")}s ago</span>
-      </div>
-      <div style="color:#888;">${item.origin || "unknown origin"}</div>`;
-    const btns = document.createElement("div");
-    btns.style.cssText = "display:flex;gap:6px;margin-top:6px;";
-    const replay = document.createElement("button");
-    replay.textContent = "Review & sign";
-    replay.style.cssText = "background:#6d4aff;color:#fff;border:0;border-radius:4px;padding:4px 10px;font-size:12px;cursor:pointer;flex:1;";
-    replay.onclick = async () => {
-      replay.disabled = true; replay.textContent = "Opening…";
-      const r = await pendingRoom({ verb: "replay", id: item.id });
-      if (r?.error) { replay.textContent = r.error.message || "failed"; setTimeout(() => renderPendingIntents(), 1500); }
-      else { obslog("setup", "pendingReplayed", { id: item.id }); renderPendingIntents(); }
-    };
-    const drop = document.createElement("button");
-    drop.textContent = "Drop";
-    drop.style.cssText = "background:#333;color:#ccc;border:0;border-radius:4px;padding:4px 10px;font-size:12px;cursor:pointer;flex:none;";
-    drop.onclick = async () => { await pendingRoom({ verb: "clear", id: item.id }); renderPendingIntents(); };
-    btns.appendChild(replay); btns.appendChild(drop);
-    row.appendChild(btns);
-    box.appendChild(row);
-  }
-}
-
-function ensureBalanceScaffold(lane) {
-  if ($("eth")) return; // scaffold intact — called from the normal boot path
-  document.body.innerHTML = `
-    <h1>Succession Wallet</h1>
-    <div style="color:#aaa;font-size:13px;">Wallet address:</div>
-    <div style="display:flex;align-items:center;gap:6px;">
-      <div class="addr" id="wallet" style="flex:1;">&#8203;</div>
-      <button id="copyAddr" title="Copy address"
-        style="background:none;border:1px solid #444;border-radius:4px;color:#9a8fd8;
-               cursor:pointer;font-size:12px;padding:2px 6px;line-height:1;flex:none;">⧉</button>
-      <button id="etherscanBtn" title="View on Etherscan"
-        style="background:#222;border:0;border-radius:4px;color:#9a8fd8;
-               cursor:pointer;font-size:12px;padding:2px 6px;line-height:1;flex:none;">etherscan</button>
-    </div>
-    <hr style="border:0;border-top:1px solid #2a2440;margin:12px 0;">
-    <div class="row"><span id="netLabel">ETH</span><span class="bal" id="eth">—</span></div>
-    <div id="tokens"></div>
-    <hr style="border:0;border-top:1px solid #2a2440;margin:12px 0;">
-    <div style="font-weight:bold;font-size:16px;margin-bottom:6px;">SuccessionWallet variables</div>
-    <div id="fields"></div>
-    <div id="sendSlot"></div>
-    <hr style="border:0;border-top:1px solid #2a2440;margin:12px 0;">
-    <div style="font-weight:bold;font-size:16px;margin-bottom:6px;">Pending signing requests</div>
-    <div id="pendingIntents"></div>
-    <hr style="border:0;border-top:1px solid #2a2440;margin:12px 0;">
-    <div style="font-weight:bold;font-size:16px;margin-bottom:6px;">Recent transactions</div>
-    <div id="txLog"></div>`;
-  // WALLET WATERMARK — the chain's own name across the page (shared helper).
-  attachWatermark();
-
-  // COPY ICON: copies the DEPLOYED wallet address —
-  // read live from #wallet at click time, never cached from render. It is
-  // SCAFFOLD-OWNED and carries NO data-balbtn (that marker is the idempotent
-  // button set's own; tagging it made every re-entry into balance mode
-  // delete the icon — the first live-fire find of this session).
-  $("etherscanBtn").onclick = async () => {
-    const addr = $("wallet")?.textContent?.trim();
-    if (addr && addr.startsWith("0x")) window.open(`https://sepolia.etherscan.io/address/${addr}`, "_blank");
-  };
-  $("copyAddr").onclick = async () => {
-    const addr = $("wallet")?.textContent?.trim();
-    if (!addr || !addr.startsWith("0x")) return;
-    try {
-      await navigator.clipboard.writeText(addr);
-      const b = $("copyAddr");
-      if (b) { b.textContent = "✓"; setTimeout(() => { if ($("copyAddr") === b) b.textContent = "⧉"; }, 1200); }
-      obslog("popup", "copyAddress", { addr });
-    } catch (e) {
-      obslog("popup", "copyAddressFail", String(e?.message || e));
-    }
-  };
-}
-
-// The readout of every public field on SuccessionWallet
-// ): blockchain engineers get the contract's whole state on the
-// balance page. One eth_call per getter, rebuilt on the page's own poll.
-const WALLET_FIELDS = ["signer", "hdPathIndex", "stipend", "scheduleOrigin",
-  "validityWindow", "maxHeightAhead", "serialRoot", "scheduleWidth", "messageSigner"];
-// Shadow: the last text written per field. The poll re-reads every pass;
-// textContent is written only when the value actually changed, so the rows
-// never flicker (no innerHTML wipe, no "…" placeholder after first paint).
-// Keyed on the BOX element too: a rebuilt scaffold makes a fresh #fields,
-// and stale node references would silently write into detached elements.
-const _fields = { box: null, wallet: null, nodes: {}, shadow: {} };
-
-// THE ROLLING PATH (cssscript.com "rolling text effect", MIT, adapted): the
-// roller is a clipped window (height = one line) over a column of lines.
-// First paint just sets the line; when the window index advances (the
-// message lane's leaf n = windowOf(now)) the column shows old + new and
-// slides up one line (@keyframes rollpath in setup.html), then settles on
-// the new line at animationend.
-function rollPath(hp, prev, next) {
-  const col = hp.querySelector ? hp.querySelector(".rollcol") : null;
-  if (!col) return;
-  if (prev == null) {                    // first paint — no animation
-    col.innerHTML = `<span class="line">${next}</span>`;
-    return;
-  }
-  const roller = hp;                     // the.roller element
-  col.innerHTML = `<span class="line">${prev}</span><span class="line">${next}</span>`;
-  roller.classList.remove("sliding");
-  void roller.offsetWidth;               // restart the CSS animation
-  roller.classList.add("sliding");
-  const done = () => {
-    roller.classList.remove("sliding");
-    col.innerHTML = `<span class="line">${next}</span>`;
-  };
-  col.addEventListener("animationend", done, { once: true });
-}
-// BALANCE-ROW TOOLTIPS: every label and value on
-// the balance page explains itself — what it is, why it matters, in plain
-// consequence language (the same register as the dapp's ERC-style rows).
-const FIELD_TIPS = {
-  "signer": "The account currently in charge of the wallet's transactions — it signs sends and contract calls. Changes on its own as the schedule advances — one key per time window, retired automatically.",
-  "messageSigner": "The address that signs serial message signatures RIGHT NOW — valid only while its window is current. It changes on its own every validityWindow blocks as the schedule advances (not tied to hdPathIndex).",
-  "hdPathIndex": "Which key in the schedule is currently in charge (0 = the first). Advances one step per window.",
-  "stipend": "The per-action allowance the contract pays from its own balance, so schedule signatures never need ETH of their own.",
-  "scheduleOrigin": "The block the wallet was created at. Every schedule window is counted from here.",
-  "validityWindow": "How long each signing key is valid: one window, one key. When the window closes the key is retired and the next one takes over.",
-  "maxHeightAhead": "Break-glass ceiling: how far into the future a signature may claim to speak. Bounds expiry drift.",
-  "serialRoot": "The one-line cryptographic commitment over every address in the schedule. The chain stores only this; the keys stay with you.",
-  "scheduleWidth": "How many addresses the schedule pre-committed — each one is a future window's signing key, hashed into the root.",
-};
-async function fieldRows(myWallet) {
-  const box = $("fields");
-  if (!box) return;
-  if (_fields.box !== box || _fields.wallet !== myWallet) {
-    _fields.box = box; _fields.wallet = myWallet; _fields.nodes = {}; _fields.shadow = {};
-    box.innerHTML = "";
-    for (const name of WALLET_FIELDS) {
-      const el = document.createElement("div");
-      el.className = "row";
-      const LABEL = { signer: "signer (transactions)", messageSigner: "current valid message signer" };
-      el.innerHTML = name === "messageSigner"
-        ? `<span title="${FIELD_TIPS[name] || ""}">${LABEL[name] || name}</span><span class="v" title="${FIELD_TIPS[name] || ""}"><span class="roller" id="msgSignerVal"><span class="rollcol"><span class="line">…</span></span></span></span>`
-        : `<span title="${FIELD_TIPS[name] || ""}">${LABEL[name] || name}</span><span class="v" title="${FIELD_TIPS[name] || ""}">…</span>`;
-      box.appendChild(el);
-      _fields.nodes[name] = name === "messageSigner" ? el.querySelector("#msgSignerVal") : el.querySelector(".v");
-      if (name === "hdPathIndex") {
-        // HDPath label under hdPathIndex: the current signer lane path for index n.
-        const hp = document.createElement("div");
-        hp.className = "row";
-        hp.innerHTML = `<span style="color:#90ee90;" title="The derivation path of the TRANSACTION signer — the key signing sends and contract calls right now. Read-only; the schedule advances it for you.">transaction signer HDPath</span><span class="v" id="hdPathVal" style="color:#90ee90;" title="m/44'/60'/235711'/0/<n> — the <n> is the current window's index. Distinct from the message lane below: messages and transactions speak with different keys.">—</span>`;
-        box.appendChild(hp);
-      }
-      if (name === "messageSigner") {
-        // companion row: the MESSAGE lane's derivation path (kept adjacent so
-        // the two signing identities are never conflated). Labels say what
-        // the row IS: the key valid in the CURRENT window
-        //  — validity comes from the window clock, not hdPathIndex).
-        const hp = document.createElement("div");
-        hp.className = "row";
-        hp.innerHTML = `<span style="color:#90ee90;" title="The derivation path of the MESSAGE signer — the key signing serial message signatures in the CURRENT window. Read-only; the window clock advances it every validityWindow blocks.">current valid message signer HDPath</span><span class="v" style="color:#90ee90;" title="m/44'/60'/23571113'/0/<n> — the <n> is the CURRENT window index: (current block − scheduleOrigin) / validityWindow, read from the chain. Distinct from the transaction lane above: messages and transactions speak with different keys of the same schedule."><span class="roller" id="msgHdPathVal"><span class="rollcol"><span class="line">—</span></span></span></span>`;
-        el.insertAdjacentElement("afterend", hp);
-      }
-      if (name === "signer") {
-        const b = document.createElement("button");
-        b.id = "copySigner"; b.title = "Copy signer";
-        b.textContent = "⧉";        b.style.cssText = "background:none;border:1px solid #444;border-radius:4px;color:#9a8fd8;cursor:pointer;font-size:12px;padding:2px 6px;line-height:1;flex:none;";
-        b.onclick = async () => {
-          const addr = _fields.nodes.signer?.textContent?.trim();
-          if (!addr || !addr.startsWith("0x")) return;
-          try {
-            await navigator.clipboard.writeText(addr);
-            b.textContent = "✓"; setTimeout(() => { if (b.isConnected) b.textContent = "⧉"; }, 1200);
-            obslog("popup", "copyAddress", { addr, which: "signer" });
-          } catch (e) { obslog("popup", "copyAddressFail", String(e?.message || e)); }
-        };
-        el.style.cssText = "display:flex;align-items:center;gap:6px;";
-        el.querySelector(".v").style.flex = "1";
-        el.appendChild(b);
-      }
-    }
-  }
-  // THE CURRENT VALID MESSAGE SIGNER (row added, window law):
-  // not a contract read — the chain stores only the TRANSACTION signer. It
-  // is DERIVED locally on the proven library path: the mnemonic the
-  // extension already holds (session, then local) run through the
-  // MESSAGE lane at the CURRENT WINDOW index. THE INDEX IS THE PROTOCOL'S
-  // (SerialSigner.sol): windowOf(height) = (height − scheduleOrigin) /
-  // validityWindow, and window i's leaf is ordinal i+1 (1-based) — leaf
-  // index i, the address at lane path m/44'/60'/23571113'/0/i. All three
-  // inputs are CHAIN READS (the contract's own scheduleOrigin and
-  // validityWindow — never the constants; the block height from the same
-  // provider), re-read every poll, so the displayed key flips exactly when
-  // its window does — every validityWindow blocks — regardless of
-  // hdPathIndex (the transaction rotation count, an unrelated clock).
-  // Em dash when no mnemonic is in play, like every other unread field.
-  const deriveMsgSigner = async (height) => {
-    // a production plugin must never hold on to a mnemonic like this - this
-    // calculation is only done for descriptive and education purposes.
-    try {
-      const m = (await chrome.storage.session.get(["softwareMnemonic"])).softwareMnemonic
-        ?? (await chrome.storage.local.get(["softwareMnemonicLocal"])).softwareMnemonicLocal;
-      if (!m) return "—";
-      const root = ethers.HDNodeWallet.fromSeed(ethers.Mnemonic.fromPhrase(m).computeSeed());
-      // THE BLOCK CLOCK NAMES THE LEAF: window i's leaf is at the window's
-      // first block, windowStart(i) = scheduleOrigin + i*validityWindow.
-      return root.derivePath(`${MESSAGE_LANE_ROOT}${Number(height)}`).address;
-    } catch (e) { obslog("popup", "fieldRead", { field: "messageSigner", err: String(e?.message || e) }); return "—"; }
-  };
-  // The window clock, from chain truth. scheduleOrigin/validityWindow arrive
-  // decoded from the field reads below; the height is read fresh.
-  const currentWindowIndex = async (scheduleOrigin, validityWindow) => {
-    try {
-      const p = await makeRpcProvider();
-      const now = Number(await p.getBlockNumber());
-      const bh = Number(scheduleOrigin), vw = Number(validityWindow);
-      if (!Number.isFinite(now) || !(bh >= 0) || !(vw > 0)) return null;
-      return { idx: Math.floor(Math.max(0, now - bh) / vw), now, bh, vw };
-    } catch (e) {
-      obslog("popup", "windowIndexFail", String(e?.message || e));
-      return null;
-    }
-  };
-
-  const results = await Promise.all(WALLET_FIELDS.map((name) =>
-    (name === "messageSigner")
-      ? null
-      : provider.call({ to: myWallet, data: ethers.id(name + "()").slice(0, 10) })
-          .then((raw) => {
-            const [v] = ethers.AbiCoder.defaultAbiCoder().decode(
-              [name === "signer" ? "address" : name === "serialRoot" ? "bytes32" : "uint256"], raw);
-            return name === "stipend" ? fmtEth(v) : String(v);
-          })
-          .catch((e) => { obslog("popup", "fieldRead", { field: name, err: String(e?.message || e) }); return "—"; })));
-  WALLET_FIELDS.forEach((name, i) => {
-    const node = _fields.nodes[name];
-    if (!node) return;
-    if (name === "messageSigner") return; // handled in the async pass below
-    if (_fields.shadow[name] === results[i]) return;
-    _fields.shadow[name] = results[i];
-    node.textContent = results[i];
-    if (name === "hdPathIndex") {
-      const hp = document.getElementById("hdPathVal");
-      if (hp) hp.textContent = `m/44'/60'/235711'/0/${results[i]}`;
-    }
-  });
-  // THE MESSAGE SIGNER PASS (async — it reads the block height): the
-  // index is the WINDOW CLOCK's (the protocol's own law, SerialSigner.sol),
-  // never hdPathIndex: idx = (now − scheduleOrigin) / validityWindow, all
-  // three from chain reads this poll landed. Writes the ADDRESS row and
-  // its companion MESSAGE-HDPATH row together.
-  {
-    const node = _fields.nodes["messageSigner"];
-    const hp = document.getElementById("msgHdPathVal");
-    if (node) {
-      const bh = _fields.shadow["scheduleOrigin"];
-      const vw = _fields.shadow["validityWindow"];
-      const clk = (bh != null && vw != null) ? await currentWindowIndex(bh, vw) : null;
-      if (clk == null) {
-        const col = node.querySelector(".rollcol");
-        if (col) col.innerHTML = `<span class="line">…</span>`;
-        const pcol = hp && hp.querySelector(".rollcol");
-        if (pcol) pcol.innerHTML = `<span class="line">…</span>`;
-      } else {
-        const idx = clk.idx;
-        const windowHeight = windowStartJS(clk.bh, clk.vw, idx);
-        const addr = await deriveMsgSigner(windowHeight);
-        if (_fields.shadow["messageSigner"] !== addr) {
-          const prevAddr = _fields.shadow["messageSigner"];
-          _fields.shadow["messageSigner"] = addr;
-          rollPath(node, prevAddr, addr);
-        }
-        if (hp) {
-          const pathText = `m/44'/60'/23571113'/0/${windowHeight}`;
-          if (_fields.shadow["messageSignerPath"] !== pathText) {
-            const prev = _fields.shadow["messageSignerPath"];
-            _fields.shadow["messageSignerPath"] = pathText;
-            rollPath(hp, prev, pathText);
-          }
-        }
-      }
-    }
-  }
-}
-
-// Shadowed like fieldRows: rows are built once per (box, wallet); the poll
-// only writes textContent when a balance actually changed, and only toggles
-// a row's visibility rather than rebuilding the list every tick.
-const _tokens = { box: null, wallet: null, rows: {}, shadow: {} };
-async function tokenRows(myWallet) {
-  // balanceOf selector + wallet padded to 32 bytes - piped, never typed.
-  const data = ERC20_BAL + myWallet.slice(2).toLowerCase().padStart(64, "0");
-  const box = $("tokens");
-  if (!box) return;
-  if (_tokens.box !== box || _tokens.wallet !== myWallet) {
-    _tokens.box = box; _tokens.wallet = myWallet; _tokens.rows = {}; _tokens.shadow = {};
-    box.innerHTML = "";
-    for (const t of TOKENS) {
-      const el = document.createElement("div");
-      el.className = "row";
-      el.style.display = "none";
-      el.innerHTML = `<span>${t.sym}</span><span class="v"></span>`;
-      box.appendChild(el);
-      _tokens.rows[t.sym] = el;
-    }
-  }
-  const results = await Promise.all(TOKENS.map((t) =>
-    provider.call({ to: t.addr, data })
-      .then((r) => {
-        if (!r || r === "0x") return null; // no code on this chain: not deployed here
-        const bal = BigInt(r);
-        return bal > 0n ? fmtToken(bal, t.decimals) + " " + t.sym : null;
-      })
-      .catch((e) => { obslog("popup", "tokenRead", { sym: t.sym, err: String(e?.message || e) }); return null; })));
-  TOKENS.forEach((t, i) => {
-    const el = _tokens.rows[t.sym];
-    if (!el) return;
-    const v = results[i];
-    if (v === null) { el.style.display = "none"; return; }
-    el.style.display = "";
-    if (_tokens.shadow[t.sym] === v) return;
-    _tokens.shadow[t.sym] = v;
-    el.querySelector(".v").textContent = v;
-  });
-}
-
-async function balanceData(lane) {
-  ensureBalanceScaffold(lane);
-  // The address of record is the DEPLOYED wallet$1
-  // the balance page exists to show a wallet the user deployed — never the
-  // harness constant, never a zero-balance stand-in.
-  const myWallet = await getCurrentWallet();
-  if (!myWallet) {
-    // Unreachable through the boot gate (it refuses balance without a
-    // deployed wallet); defended here because balanceData is exported-adjacent.
-    obslog("popup", "balanceNoWallet", "no deployed wallet — refusing to render balance");
-    return;
-  }
-  renderPendingIntents(); // pending list: fire-and-forget, own room (feature 1)
-  renderTxLog();          // the plugin's own sent-tx log (fire-and-forget, own room)
-  // Read the balance directly from the chain — a direct RPC names the true
-  // failure in its own message.
-  try {
-    const chainName = await chainNameFromProvider();
-    $("netLabel").textContent = chainName + " ETH";
-    if ($("watermarkText")) $("watermarkText").textContent = chainName;
-    $("wallet").textContent = myWallet;
-    const balWei = await provider.getBalance(myWallet);
-    $("eth").textContent = fmtEth(balWei);
-    // Non-transient underfunded warning: stipend
-    // from the contract (keccak selector, never typed) + gas headroom.
-    try {
-      const stipendRaw = await provider.call({ to: myWallet, data: ethers.id("stipend()").slice(0, 10) });
-      const need = BigInt(stipendRaw) + 500000n * 1000000000n;
-      if (BigInt(balWei) < need) addLowEtherWarning();
-    } catch (e) {
-      obslog("popup", "underfundCheck", String(e?.message || e));
-    }
-    await tokenRows(myWallet); // ERC-20 rows (shown only when > 0)
-    await fieldRows(myWallet); // every public field on SuccessionWallet
-  } catch (e) {
-    obslog("popup", "balanceReadFailed", String(e?.message || e));
-    $("eth").textContent = "error";
-  }
-}
-
-function addLowEtherWarning() {
-  if (document.getElementById("lowEthWarn")) return; // idempotent (balance re-reads on a timer)
-  const warn = document.createElement("div");
-  warn.id = "lowEthWarn";
-  warn.className = "row";
-  warn.style.cssText = "border:1px solid #d73a49;border-radius:6px;padding:6px 8px;margin-top:6px;background:#2d1216;color:#ffb3ba;font-size:11px;";
-  warn.innerHTML = `<span>\u26A0 Your wallet is low on ether</span>
-    <div style="grid-column:1/-1;margin-top:4px;">Fund it now to avoid needing to rehabilitate your wallet.</div>`;
-  $("tokens").before(warn);
-}
-
-// The assembled balance surface, owned by ONE function (live-fire find,
-// : the unlock-prompt exit called balanceMode alone and the user
-// got a balance with no Disconnect/Send/Explorer). Every path that lands
-// on the balance view goes through here: gate's unlocked branch, unlock
-// success, recovery-phrase continue, ledger resume.
-// Hooks: either the three callbacks positionally (tests) or ONE object
-// { onSend, onConnectLedger, onDisconnect } (popup.js's single binding —
-// no call site repeats the wiring).
-export async function enterBalanceMode(hooksOrSend, onConnectLedger, onDisconnect, lane) {
-  const h = typeof hooksOrSend === "function"
-    ? { onSend: hooksOrSend, onConnectLedger, onDisconnect }
-    : hooksOrSend;
-  await balanceData(lane);
-  // IDEMPOTENT BUTTON SET (the tab-hosted disconnect find): the
-  // scaffold survives an in-place re-entry (ensureBalanceScaffold's early
-  // return preserves the static popup.html markup), so a second
-  // enterBalanceMode bolted a SECOND button set onto it. One balance
-  // surface owns one button set: clear any the last entry added, then add.
-  document.querySelectorAll("[data-balbtn]").forEach((b) => b.remove());
-  // THE TOP BUTTON: the software lane's deletes the wallet (secret dies,
-  // record dies —;
-  // the ledger lane keeps "Disconnect". Red — destructive.
-  const isLedgerLane = lane === "ledger" || (lane !== "software" && !hasSoftwareDevice());
-  addTopButton(isLedgerLane ? "Disconnect" : "Delete software wallet", h.onDisconnect);
-  // TEST THE SERIALSIGNER PROTOCOL$1
-  // side by side with Delete — the mortality demo, one click from the
-  // balance page. Opens the serial dapp aimed at THIS wallet (the
-  // wallet-of-record), same base as the funding handoff's URL law.
-  // Software lane only: the ledger lane cannot speak serial_signPersonal
-  // (firmware refuses non-EIP-191 preimages — refused by name).
-  if (!isLedgerLane) {
-    const demo = document.createElement("button");
-    demo.dataset.balbtn = "1"; // idempotence marker, same set as Delete
-    demo.textContent = "Test the SerialSigner protocol";
-    demo.style.cssText = "width:48%;margin-bottom:10px;padding:7px;border:0;border-radius:6px;background:#333;color:#9a8fd8;font-size:12px;cursor:pointer;display:inline-block;";
-    demo.onclick = async () => {
-      const w = await getCurrentWallet();
-      const q = w ? `?wallet=${w}` : "";
-      chrome.tabs.create({ url: `https://kayagoban.github.io/succession-connect/serial.html${q}`, active: true });
-    };
-    // SIDE BY SIDE: Delete keeps addTopButton's full
-    // width by default — shrink both to half and share the row. The demo
-    // sits AFTER Delete in the DOM (inline-block, same line).
-    const del = document.querySelector('[data-balbtn]');
-    if (del) {
-      del.style.width = "48%";
-      del.style.display = "inline-block";
-      del.style.marginRight = "2%";
-      document.body.insertBefore(demo, del.nextSibling);
-    } else {
-      document.body.insertBefore(demo, document.body.firstChild);
-    }
-  }
-  // SEND above the second rule: it lives in the
-  // scaffold's #sendSlot — between the variables block and the pending
-  // list — at half the page width. data-balbtn keeps the idempotent set.
-  {
-    const btn = document.createElement("button");
-    btn.textContent = "Send";
-    btn.style.cssText = "width:50%;margin:12px 0;padding:7px;border:0;border-radius:6px;background:#6d4aff;color:#fff;font-size:13px;cursor:pointer;display:block;";
-    btn.dataset.balbtn = "1";
-    btn.onclick = h.onSend;
-    $("sendSlot")?.appendChild(btn);
-  }
-  // LIVE BALANCE: the page refreshes itself —
-  // a swap/wrap made while the tab is open left the numbers stale until a
-  // reload. pagePoll owns the skeleton (the #eth marker is the lifetime,
-  // the same idiom as the receipt poll). tokenRows rebuilds the list from
-  // scratch; addLowEtherWarning is idempotent.
-  // (idempotence across re-entries: pagePoll returns its stop function —
-  // the prior screen's poll dies here before the new one is armed)
-  enterBalanceMode._timerStop?.();
-  enterBalanceMode._timerStop = pagePoll("eth", async () => {
-    await balanceData(lane);
-    return false; // refresh forever while the screen lives
-  }, { ms: 6000 });
-}
-
-// Bare balance for non-toolbar surfaces (the confirm window opened with
-// nothing pending): scaffold + data, NO buttons — those windows are not the
-// toolbar surface and must not offer wallet controls.
-export async function balanceDataBare(lane) {
-  await balanceData(lane);
-}
-
 // --------------------------------------------------------------- scrape dialog
 // THE SCRAPE STEP: one shared dialog for both
 // lanes — the same shape as renderSendDialog (one destination field, Cancel +
@@ -1650,6 +1052,63 @@ export function renderSendDialog(onBack, onSent) {
   // Same watermark on the send view: one view,
   // both lanes — softwareSend and ledgerSend both open this dialog.
   attachWatermark();
+}
+
+// ------------------------------------------------------------ set stipend dialog
+// The stipend is the per-action allowance the contract pays the next signer.
+// This dialog collects a new amount in ETH and hands it to the worker's
+// setStipendRequest room (confirm window → setStipendPending → broadcast →
+// watch) — the same shape as the send dialog's dispatch.
+export function renderSetStipendDialog(onBack, onSent) {
+  trace("setStipendDialog");
+  document.body.innerHTML = `
+    <h1>Set Stipend</h1>
+    <div class="note">The stipend is the per-action allowance the contract pays the next signer, so schedule signatures never need ETH of their own. The new amount takes effect from the next lock.</div>
+    <div class="row"><span>new stipend (ETH)</span><input id="ssAmt" placeholder="0.03" style="width:120px;background:#222;color:#eee;border:1px solid #444;border-radius:4px;padding:4px;"></div>
+    <div class="row"><span>current</span><span class="v" id="ssCur">—</span></div>
+    <div class="btns">
+      <button id="ssCancel" style="background:#333;color:#ccc;flex:1;">Cancel</button>
+      <button id="ssGo" style="background:#6d4aff;color:#fff;flex:1;">Review</button>
+    </div>
+    <div id="ssErr" class="warnbox" style="display:none;"></div>`;
+  attachWatermark();
+  // Show the current stipend (read from the chain when a wallet is on record).
+  (async () => {
+    try {
+      const w = await getCurrentWallet();
+      if (!w) return;
+      const p = new JsonRpcProvider(await getRpc(), CHAIN_ID, { staticNetwork: true });
+      const raw = await p.call({ to: w, data: "0x" + ethers.id("stipend()").slice(2, 10) });
+      const v = ethers.AbiCoder.defaultAbiCoder().decode(["uint256"], raw)[0];
+      const el = $("ssCur");
+      if (el) el.textContent = (Number(v) / 1e18).toFixed(4) + " ETH";
+    } catch { /* leave the dash */ }
+  })();
+  $("ssCancel").onclick = onBack;
+  $("ssGo").onclick = () => submitSetStipend(onSent);
+}
+
+async function submitSetStipend(onSent) {
+  const errBox = $("ssErr");
+  const err = (m) => { errBox.style.display = "block"; errBox.textContent = m; };
+  const amtStr = $("ssAmt").value.trim();
+  if (!(parseFloat(amtStr) >= 0)) { err("Stipend must be a non-negative number."); return; }
+  let wei;
+  try { wei = ethers.parseEther(amtStr); } catch (e) { err("Could not parse amount: " + (e?.message || e)); return; }
+  errBox.style.display = "none";
+  $("ssGo").disabled = true;
+  $("ssGo").textContent = "Opening confirmation…";
+  try {
+    const resp = await chrome.runtime.sendMessage({ method: "setStipendRequest", params: [wei.toString()] });
+    if (resp?.error) throw new Error(resp.error.message || String(resp.error));
+    if (!resp?.result) throw new Error("no response from worker");
+    onSent(resp.result);
+  } catch (e) {
+    errBox.style.display = "block";
+    errBox.textContent = e.code === 4001 ? "Set stipend rejected or timed out." : ("Set stipend failed: " + (e?.message || e));
+    $("ssGo").disabled = false;
+    $("ssGo").textContent = "Review";
+  }
 }
 
 // Build txParams from the dialog (validation here, encoding here, dispatch

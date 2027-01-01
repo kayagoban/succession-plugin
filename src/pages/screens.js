@@ -31,16 +31,16 @@
 // The gate itself (which screen on boot) stays in popup.js — this module is
 // the screens, not the decision.
 
-import { getRpc, getCurrentWallet, CHAIN_ID, WALLET, FAMILY, SEPOLIA_SETUP_KEY, REGISTRY } from "./mode.js";
+import { getRpc, getCurrentWallet, CHAIN_ID, WALLET, FAMILY, SEPOLIA_SETUP_KEY, REGISTRY } from "../core/mode.js";
 import { mineSchedule, mineFromXpub, xpubForLane, makeLeanArtifact, STIPEND_WEI, VALIDITY_WINDOW_BLOCKS, MAX_HEIGHT_AHEAD_BLOCKS, MESSAGE_LANE_ROOT, windowStartJS,
          walletStemXpub, walletFoldSMP, walletFirstKey } from "succession-library-js";
-import { REGISTRY_IFACE } from "./abi.js";
+import { REGISTRY_IFACE } from "../core/abi.js";
 import { ethers, JsonRpcProvider } from "ethers";
-import { createSoftwareWallet, loadMnemonic } from "./keystore.js";
-import { TOKENS } from "./constants.gen.js";
-import { setSoftwareDevice, clearSoftwareDevice, hasSoftwareDevice, ledgerPresent, effectiveDevice } from "./devices.js";
-import { obslog } from "./obs.js";
-import { wizButtons } from "./pagekit.js";
+import { createSoftwareWallet, loadMnemonic } from "../crypto/keystore.js";
+import { TOKENS } from "../core/constants.gen.js";
+import { setSoftwareDevice, clearSoftwareDevice, hasSoftwareDevice, ledgerPresent, effectiveDevice } from "../crypto/devices.js";
+import { obslog } from "../core/obs.js";
+import { wizButtons } from "../router/pagekit.js";
 // // @ledgerhq dependency removed (npm audit: it was the sole carrier of every advisory; the ledger lane rests and never bundled it). Re-add on lane resurrection.
 // import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
 import { $, trace, NET_NAME } from "./screens-internals.js";

@@ -8,9 +8,9 @@ import {
   underfundCheck, estimateGasLimit, ceilingCheck, CEILING_REFUSAL,
   walletProofAt, walletEntryAddress,
 } from "succession-library-js";
-import { makeProvider, fmtEth } from "./util.js";
-import { IFACE, REGISTRY_IFACE } from "./abi.js";
-import { readKingdom, signerPath } from "./chain.js";
+import { makeProvider, fmtEth } from "../core/util.js";
+import { IFACE, REGISTRY_IFACE } from "../core/abi.js";
+import { readKingdom, signerPath } from "../core/chain.js";
 
 export async function deployWalletPending(opts, cfg, log, DEVICE) {
   const provider = makeProvider(cfg);

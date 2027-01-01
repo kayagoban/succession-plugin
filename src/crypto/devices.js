@@ -22,7 +22,7 @@ import { ethers, HDNodeWallet, Mnemonic } from "ethers";
 // // @ledgerhq dependency removed (npm audit: it was the sole carrier of every advisory; the ledger lane rests and never bundled it). Re-add on lane resurrection.
 // import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
 // import * as EthAppModule from "@ledgerhq/hw-app-eth";
-import { obslog } from "./obs.js";
+import { obslog } from "../core/obs.js";
 
 // const EthApp = EthAppModule.default;
 

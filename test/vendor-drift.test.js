@@ -10,9 +10,13 @@ import { readdirSync, readFileSync } from "node:fs";
 
 test("the plugin's source carries no mmr-js and no vendored copy", () => {
   const dir = new URL("../src/", import.meta.url);
-  for (const f of readdirSync(dir)) {
-    if (!f.endsWith(".js")) continue;
-    const s = readFileSync(new URL(f, dir), "utf8");
+  // walk src/ recursively (sources live in concern folders)
+  const walk = (d) =>
+    readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? walk(new URL(e.name + "/", d)) : e.name.endsWith(".js") ? [new URL(e.name, d)] : []);
+  for (const u of walk(dir)) {
+    const f = u.pathname.slice(dir.pathname.length);
+    const s = readFileSync(u, "utf8");
     // no import of the mmr-js package or the deleted vendored path
     assert.ok(!/from\s+["'][^"']*mmr-js["']/.test(s), `${f} imports mmr-js directly`);
     assert.ok(!/vendored\/serial-mmr/.test(s), `${f} still mentions the vendored copy`);

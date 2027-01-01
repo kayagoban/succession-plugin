@@ -21,15 +21,15 @@
 // suspenders pin: an unexpected pathname logs loudly instead of guessing.
 
 import { ethers, JsonRpcProvider } from "ethers";
-import { signPending, signMessagePending, scrapePending, lockPending } from "./pipelines.js";
+import { signPending, signMessagePending, scrapePending, lockPending } from "../signing/pipelines.js";
 import { underfundCheck, serialSignPersonal, serialSignTypedData, makeProofBuilder, VALIDITY_WINDOW_BLOCKS, windowOfJS, MESSAGE_LANE_ROOT, anchorArtifact, makeLeanArtifact, xpubForLane } from "succession-library-js";
 // // @ledgerhq dependency removed (npm audit: it was the sole carrier of every advisory; the ledger lane rests and never bundled it). Re-add on lane resurrection.
 // import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
-import { getRpc, CHAIN_ID, WALLET, FAMILY, REGISTRY } from "./mode.js";
-import { getCurrentWallet } from "./mode.js";
-import { effectiveDevice } from "./devices.js";
+import { getRpc, CHAIN_ID, WALLET, FAMILY, REGISTRY } from "../core/mode.js";
+import { getCurrentWallet } from "../core/mode.js";
+import { effectiveDevice } from "../crypto/devices.js";
 import { balanceDataBare, attachWatermark } from "./balance.js";
-import { obslog, installErrorTrap } from "./obs.js";
+import { obslog, installErrorTrap } from "../core/obs.js";
 
 installErrorTrap("confirm");
 

@@ -18,8 +18,8 @@
 //  success: setSoftwareDevice (writes the shared session truth) ->
 //  notifyReady(true) -> SW resolves waiters and closes the window.
 
-import { loadMnemonic } from "./keystore.js";
-import { setSoftwareDevice } from "./devices.js";
+import { loadMnemonic } from "../crypto/keystore.js";
+import { setSoftwareDevice } from "../crypto/devices.js";
 
 const state = new URLSearchParams(location.search).get("state") || "unlock";
 

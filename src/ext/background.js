@@ -8,13 +8,13 @@
 // chrome.storage.session and the device transport is (re)built on demand.
 
 import { ethers, BrowserProvider, JsonRpcProvider } from "ethers";
-import { signPending } from "./pipelines.js";
-import { IFACE as PIPE_IFACE } from "./abi.js";
-import { readKingdom, signerPath } from "./chain.js";
-import { stringifyErr } from "./util.js";
-import { ALARMS, WATCH_AFTER_MS, WATCH_REARM_MS, WATCH_STUCK_AFTER_MS, UNDERFUNDED_PERIOD_MIN, GEOM, SK, anchoredRight } from "./config.js";
-import { makeAudio } from "./audio.js";
-import { door, roomDoor, appendLine } from "./obs.js";
+import { signPending } from "../signing/pipelines.js";
+import { IFACE as PIPE_IFACE } from "../core/abi.js";
+import { readKingdom, signerPath } from "../core/chain.js";
+import { stringifyErr } from "../core/util.js";
+import { ALARMS, WATCH_AFTER_MS, WATCH_REARM_MS, WATCH_STUCK_AFTER_MS, UNDERFUNDED_PERIOD_MIN, GEOM, SK, anchoredRight } from "../core/config.js";
+import { makeAudio } from "../core/audio.js";
+import { door, roomDoor, appendLine } from "../core/obs.js";
 
 // Event topics, derived at load from the signature strings (BOGEYS: never
 // hand-typed — a topic is a regenerated value). The two events transact
@@ -28,10 +28,10 @@ const OUTCOME_TOPIC = ethers.keccak256(ethers.toUtf8Bytes("TransactionIsSuccess(
 // .
 
 // Chain context: ONE import, whole plugin (mode.js) — Sepolia production.
-import { getRpc, CHAIN_ID, WALLET, FAMILY, getCurrentWallet, REGISTRY } from "./mode.js";
-import { hasKeystore } from "./keystore.js";
-import { setLockBadge, clearLockBadge, SOFTWARE_SESSION_KEYS, softwareDeviceFromLocal } from "./devices.js";
-import { MESSAGE_LANE_STEM } from "./lane.js";
+import { getRpc, CHAIN_ID, WALLET, FAMILY, getCurrentWallet, REGISTRY } from "../core/mode.js";
+import { hasKeystore } from "../crypto/keystore.js";
+import { setLockBadge, clearLockBadge, SOFTWARE_SESSION_KEYS, softwareDeviceFromLocal } from "../crypto/devices.js";
+import { MESSAGE_LANE_STEM } from "../core/lane.js";
 // NOTE: the era-constant REGISTRY literal below is retired — the
 // registry follows mode.js (the Sepolia registry). Wallet-of-record
 // resolution queries THAT registry's walletOf(deviceCrown).
@@ -1952,7 +1952,7 @@ chrome.runtime.onMessageExternal?.addListener?.(() => {}); // reserved; not used
 // via PAGE_HANDLERS' kind-routed room. Production never imports this path.
 import { installProbeAlarmListener, probeArm, probeDisarm, probeStatus, probeQuantum,
          fixtureStart, fixtureStatus, fixtureReset, fixtureStep,
-         fixtureStepGated, ledgerFixtureAttach, setDeviceCall } from "./probes.js";
+         fixtureStepGated, ledgerFixtureAttach, setDeviceCall } from "../dev/probes.js";
 {
   setDeviceCall(deviceCall); // the probes' Ledger route rides the SW's proven offscreen hop
   installProbeAlarmListener();

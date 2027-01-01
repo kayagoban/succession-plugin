@@ -18,8 +18,8 @@ import { fileURLToPath } from "url";
 const here = dirname(fileURLToPath(import.meta.url));
 // Load the module source and eval-shim the single import (obslog) — the
 // resolver under test is pure; the import is for navigate()'s logging.
-const src = readFileSync(join(here, "../src/router.js"), "utf8")
-  .replace('import { obslog } from "./obs.js";', "const obslog = async () => {};")
+const src = readFileSync(join(here, "../src/router/router.js"), "utf8")
+  .replace('import { obslog } from "../core/obs.js";', "const obslog = async () => {};")
   .replace(/^export /gm, ""); // raw-source eval: strip exports (bundle keeps them)
 const module = new Function(`${src}; return { resolveRoute, FALLBACK_CHAIN, ROUTES, hashOf };`)();
 

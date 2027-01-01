@@ -18,9 +18,20 @@ import { fileURLToPath } from "url";
 const pluginDir = dirname(fileURLToPath(import.meta.url)); // plugin/
 const srcDir = join(pluginDir, "src");
 
-export function stampFiles() {
+// Walk src/ recursively — the sources live in concern folders (core, pages,
+// crypto, …), not flat.
+function walk(dir) {
   const out = [];
-  for (const f of readdirSync(srcDir).sort()) if (f.endsWith(".js")) out.push(join(srcDir, f));
+  for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) out.push(...walk(p));
+    else if (e.name.endsWith(".js")) out.push(p);
+  }
+  return out;
+}
+
+export function stampFiles() {
+  const out = walk(srcDir);
   out.push(join(pluginDir, "test-entry.js"));
   return out;
 }

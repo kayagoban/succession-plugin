@@ -2,7 +2,7 @@
 // VIEWS (views.js) can speak the same language without importing the whole
 // screens module (which would drag every screen's body-template into the
 // view layer). $ and trace are the only two things a view needs.
-import { obslog } from "./obs.js";
+import { obslog } from "../core/obs.js";
 
 export const $ = (id) => document.getElementById(id);
 export const trace = (what, detail) => obslog("screen", what, detail);

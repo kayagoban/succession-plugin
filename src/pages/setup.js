@@ -24,21 +24,21 @@ import { enterBalanceMode } from "./balance.js";
 import { pagePoll, beginInPageMine, endInPageMine } from "./screens.js";
 import { setRpc, CHAIN_ID, WALLET, FAMILY, REGISTRY, getRpc,
          getCurrentWallet, setCurrentWallet, clearCurrentWallet,
-         CHAIN } from "./mode.js";
+         CHAIN } from "../core/mode.js";
 import { setSoftwareDevice, ledgerPresent, effectiveDevice, ledgerDevice,
          clearSoftwareDevice, hasSoftwareDevice, revokeLedgerGrants,
-         ensureSoftwareMnemonic } from "./devices.js";
-import { hasKeystore } from "./keystore.js";
-import { ALARMS, SK } from "./config.js";
-import { deployWalletPending } from "./pipelines.js";
-import { MESSAGE_LANE_STEM } from "./lane.js";
-import { REGISTRY_IFACE } from "./abi.js";
+         ensureSoftwareMnemonic } from "../crypto/devices.js";
+import { hasKeystore } from "../crypto/keystore.js";
+import { ALARMS, SK } from "../core/config.js";
+import { deployWalletPending } from "../signing/pipelines.js";
+import { MESSAGE_LANE_STEM } from "../core/lane.js";
+import { REGISTRY_IFACE } from "../core/abi.js";
 import { STIPEND_WEI, VALIDITY_WINDOW_BLOCKS, MAX_HEIGHT_AHEAD_BLOCKS,
          makeFastNode, mineFromXpub,
          walletFoldSMP, walletFirstKey } from "succession-library-js";
 import { resolveRoute, navigate, goBack, hashOf, currentRoute, ROUTES,
-         reconcile, markRendered } from "./router.js";
-import { obslog, installErrorTrap } from "./obs.js";
+         reconcile, markRendered } from "../router/router.js";
+import { obslog, installErrorTrap } from "../core/obs.js";
 
 installErrorTrap("setup");
 

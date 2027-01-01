@@ -21,7 +21,7 @@
 // detector). The fallback chain is just: unknown hash -> first link of
 // the chain RESOLVED (one recursive call, reuse, not a second algorithm).
 
-import { obslog } from "./obs.js";
+import { obslog } from "../core/obs.js";
 
 // The fallback chain, first-match-wins, evaluated TOP-DOWN. #/rpc is the
 // ground floor: the RPC gate screen itself, always renderable. The wallet

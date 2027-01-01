@@ -10,12 +10,12 @@
 // the scaffold is rebuilt whenever it is missing — a flow screen never has
 // to know about the balance page's DOM.
 
-import { getRpc, getCurrentWallet, CHAIN_ID } from "./mode.js";
+import { getRpc, getCurrentWallet, CHAIN_ID } from "../core/mode.js";
 import { MESSAGE_LANE_ROOT, windowStartJS } from "succession-library-js";
 import { ethers, JsonRpcProvider } from "ethers";
-import { TOKENS } from "./constants.gen.js";
-import { hasSoftwareDevice } from "./devices.js";
-import { obslog } from "./obs.js";
+import { TOKENS } from "../core/constants.gen.js";
+import { hasSoftwareDevice } from "../crypto/devices.js";
+import { obslog } from "../core/obs.js";
 import { $, trace, NET_NAME } from "./screens-internals.js";
 
 // ---- shared plumbing ------------------------------------------------------
@@ -584,7 +584,7 @@ function fmtDuration(ms) {
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600),
         m = Math.floor((s % 3600) / 60), sec = s % 60;
   const p2 = (n) => String(n).padStart(2, "0");
-  return `${p2(d)}:${p2(h)}:${p2(m)}:${p2(sec)}`;
+  return `${p2(d)}d${p2(h)}h${p2(m)}m${p2(sec)}s`;
 }
 
 const _lockShadow = { state: null, timer: null, sub: null, unlockedAt: null, unlockedBlock: null, unlockedSigner: null };

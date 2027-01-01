@@ -28,7 +28,7 @@ import { underfundCheck, serialSignPersonal, serialSignTypedData, makeProofBuild
 import { getRpc, CHAIN_ID, WALLET, FAMILY, REGISTRY } from "./mode.js";
 import { getCurrentWallet } from "./mode.js";
 import { effectiveDevice } from "./devices.js";
-import { balanceDataBare, attachWatermark } from "./screens.js";
+import { balanceDataBare, attachWatermark } from "./balance.js";
 import { obslog, installErrorTrap } from "./obs.js";
 
 installErrorTrap("confirm");

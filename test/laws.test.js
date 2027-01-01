@@ -148,7 +148,7 @@ test("W5: tx log records the receipt's verdict; the dig degrades on a no-trace R
   assert.ok(dig.includes("debug_traceTransaction"), "the dig asks the node for the call trace");
   assert.ok(dig.includes("available: false"), "no trace namespace → an honest 'unavailable' result");
   assert.ok(s.includes('"txLog":'), "the txLog room exists for the page's list/dig verbs");
-  const scr = readFileSync(join(srcDir, "screens.js"), "utf8");
+  const scr = readFileSync(join(srcDir, "balance.js"), "utf8");
   assert.ok(scr.includes("export async function renderTxLog"), "the balance page renders the log");
   assert.ok(scr.includes("renderTxLog()"), "balanceData calls it");
 });

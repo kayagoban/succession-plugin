@@ -18,9 +18,10 @@ import { renderSepoliaSetup, hasSepoliaSetup, renderFirstRunWarning,
          renderConnectChoice,
          renderLedgerWaiting, renderLedgerUSB, renderGenesisPending,
          renderTxAcceptance, renderWalletDeployed, renderAwaitingDeployment,
-         enterBalanceMode, renderSendDialog, renderScrapeDialog,
+         renderSendDialog, renderScrapeDialog,
          renderTxIncuded, renderSentReceipt } from "./screens.js";
-import { pagePoll, attachWatermark, beginInPageMine, endInPageMine } from "./screens.js";
+import { enterBalanceMode } from "./balance.js";
+import { pagePoll, beginInPageMine, endInPageMine } from "./screens.js";
 import { setRpc, CHAIN_ID, WALLET, FAMILY, REGISTRY, getRpc,
          getCurrentWallet, setCurrentWallet, clearCurrentWallet,
          CHAIN } from "./mode.js";

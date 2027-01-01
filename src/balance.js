@@ -109,11 +109,14 @@ function ensureBalanceScaffold() {
     </div>
     <hr style="border:0;border-top:1px solid #2a2440;margin:12px 0;">
     <div id="lockBanner" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:8px;background:#22203a;border:1px solid #2a2440;">
-      <div>
+      <div style="flex:1;text-align:left;">
         <div id="lockState" style="font-weight:bold;font-size:18px;letter-spacing:0.02em;">—</div>
-        <div id="lockTimer" style="font-size:12px;color:#aaa;">—</div>
+        <div id="lockStateSub" style="font-size:12px;color:#aaa;"></div>
       </div>
-      <button id="lockBtn" style="background:#6d4aff;color:#fff;border:0;border-radius:6px;padding:8px 14px;font-size:13px;cursor:pointer;flex:none;" title="Hand the wallet to the next key in its committed list. The new key becomes the signer; the old one can no longer spend.">Lock</button>
+      <div id="lockTimer" style="flex:1;text-align:center;font-size:16px;font-variant-numeric:tabular-nums;color:#aaa;">—</div>
+      <div style="flex:1;text-align:right;">
+        <button id="lockBtn" style="background:#6d4aff;color:#fff;border:0;border-radius:6px;padding:8px 14px;font-size:13px;cursor:pointer;flex:none;" title="Hand the wallet to the next key in its committed list. The new key becomes the signer; the old one can no longer spend.">Lock</button>
+      </div>
     </div>
     <hr style="border:0;border-top:1px solid #2a2440;margin:12px 0;">
     <div class="row"><span id="netLabel">ETH</span><span class="bal" id="eth">—</span></div>
@@ -178,6 +181,32 @@ function txLogRoom(msg) {
 // so results are cached per hash and re-shown.
 const _txDig = new Map(); // hash → { open, html }
 
+// One-line summary of what a tx did, from the enriched entry. Uses the
+// decoded call when present, falls back to the payload snapshot's target.
+function txAction(e) {
+  if (e.fn === "transact") {
+    const a = e.fnArgs || {};
+    const v = a.value ? fmtEth(a.value) : null;
+    const to = a.to ? String(a.to).slice(0, 10) + "…" : "?";
+    return `transact → ${to}${v ? " · " + v : ""}${a.data && a.data !== "0x" ? "" : ""}`;
+  }
+  if (e.fn === "lock") return `lock → next signer ${String(e.fnArgs?.nextSigner || "").slice(0, 10)}…`;
+  if (e.fn === "setStipend") return `setStipend → ${fmtEth(e.fnArgs?.newStipend || 0)}`;
+  if (e.fn === "scrape") return `scrape → ${String(e.fnArgs?.to || "").slice(0, 10)}…`;
+  if (e.fn) return `${e.fn}()`;
+  if (e.to) return `to ${String(e.to).slice(0, 10)}…`;
+  if (e.selector) return `call ${e.selector}`;
+  return "(no target recorded)";
+}
+
+// The value moved by the outer tx, if non-zero (a plain ETH send or a
+// transact with value).
+function txOuterValue(e) {
+  const v = e.txValue ?? e.value;
+  if (v == null) return "";
+  try { return BigInt(v) > 0n ? fmtEth(v) : ""; } catch { return ""; }
+}
+
 export async function renderTxLog() {
   const box = $("txLog");
   if (!box) return;
@@ -200,46 +229,62 @@ export async function renderTxLog() {
     const verdict = e.verdict === true ? `<span style="color:#4caf50;">success</span>`
       : e.verdict === false ? `<span style="color:#d73a49;">FAILED</span>`
       : `<span style="color:#e67e22;">reverted before cargo</span>`;
-    const what = e.to ? `to ${String(e.to).slice(0, 10)}…` : "(no target recorded)";
+    const val = txOuterValue(e);
+    const what = txAction(e);
     row.innerHTML = `<div style="display:flex;justify-content:space-between;gap:8px;">
-        <span style="color:#fff;">${what} — ${verdict}</span>
+        <span style="color:#fff;">${what}${val ? " · " + val : ""} — ${verdict}</span>
         <span style="color:#888;flex:none;">block ${e.block ?? "?"}</span>
       </div>
-      <div style="color:#888;">${e.hash.slice(0, 18)}… · ${when}${e.gasUsed ? " · gas " + e.gasUsed : ""}</div>`;
-    if (e.verdict === false || e.verdict === null) {
-      const det = document.createElement("button");
-      det.textContent = "details";
-      det.style.cssText = "margin-top:6px;background:#333;color:#9a8fd8;border:0;border-radius:4px;padding:4px 10px;font-size:12px;cursor:pointer;";
-      const out = document.createElement("div");
-      out.style.cssText = "color:#aaa;margin-top:6px;white-space:pre-wrap;font-size:11px;padding-left:14px;";
-      const remembered = _txDig.get(e.hash);
-      if (remembered?.html) out.textContent = remembered.html;
-      const show = (html) => { _txDig.set(e.hash, { open: true, html }); out.textContent = html; };
-      det.onclick = async () => {
-        const cur = _txDig.get(e.hash);
-        if (cur?.open) { _txDig.set(e.hash, { open: false, html: "" }); out.textContent = ""; return; }
-        det.disabled = true; det.textContent = "digging…";
-        const { result: d, error: err } = await txLogRoom({ verb: "dig", hash: e.hash });
-        det.disabled = false; det.textContent = "details";
-        if (err) { show("dig failed: " + (err.message || "")); return; }
-        if (d?.notFailed) { show("this tx did not fail"); return; }
-        if (!d?.available) {
-          show(d?.pruned
-            ? "cause not available: the node has pruned this tx's historical state (only recent blocks are traceable)."
-            : "cause not available: the RPC node exposes no trace API (debug_traceTransaction / trace_transaction).");
-          return;
-        }
-        if (d.error) {
-          show("inner call failed: " + d.error
-            + (d.revertData ? "\nrevert data: " + String(d.revertData).slice(0, 200) : "")
-            + (d.gasUsed ? "\ninner gas used: " + (() => { try { return BigInt(d.gasUsed).toString(); } catch { return d.gasUsed; } })() : ""));
-        } else {
-          show("trace available, but no failing frame was found.");
-        }
-      };
-      row.appendChild(det);
-      row.appendChild(out);
-    }
+      <div style="color:#888;">${e.hash.slice(0, 18)}… · ${when}${e.gasUsed ? " · gas " + e.gasUsed : ""}${e.feeWei ? " · fee " + fmtEth(e.feeWei) : ""}</div>`;
+    // The details panel: everything the chain could tell us — for any tx,
+    // not only failures (failures still get the trace dig appended).
+    const det = document.createElement("button");
+    det.textContent = "details";
+    det.style.cssText = "margin-top:6px;background:#333;color:#9a8fd8;border:0;border-radius:4px;padding:4px 10px;font-size:12px;cursor:pointer;";
+    const out = document.createElement("div");
+    out.style.cssText = "color:#aaa;margin-top:6px;white-space:pre-wrap;font-size:11px;padding-left:14px;";
+    const remembered = _txDig.get(e.hash);
+    if (remembered?.html) out.textContent = remembered.html;
+    det.onclick = async () => {
+      const cur = _txDig.get(e.hash);
+      if (cur?.open) { _txDig.set(e.hash, { open: false, html: "" }); out.textContent = ""; return; }
+      det.disabled = true; det.textContent = "reading…";
+      // Enrich on demand if the entry predates the chain detail.
+      const { result: full } = await txLogRoom({ verb: "detail", hash: e.hash });
+      const x = full && full.hash ? full : e;
+      const lines = [];
+      lines.push(`hash: ${x.hash}`);
+      if (x.block != null) lines.push(`block: ${x.block}${x.blockTime ? "  (" + new Date(x.blockTime).toLocaleString() + ")" : ""}`);
+      if (x.txFrom) lines.push(`from: ${x.txFrom}`);
+      if (x.txTo) lines.push(`to:   ${x.txTo}`);
+      if (x.fn) lines.push(`call: ${x.fn}(${x.fnArgs ? JSON.stringify(x.fnArgs) : ""})`);
+      else if (x.selector) lines.push(`call: selector ${x.selector}`);
+      if (x.txValue && BigInt(x.txValue) > 0n) lines.push(`value: ${fmtEth(x.txValue)}`);
+      if (x.gasUsed) lines.push(`gas used: ${x.gasUsed}${x.gasPriceWei ? " @ " + x.gasPriceWei + " wei" : ""}${x.feeWei ? "  fee " + fmtEth(x.feeWei) : ""}`);
+      if (x.signerChanged) lines.push("emitted: SignerIsChanged()");
+      if (x.logCount != null) lines.push(`logs: ${x.logCount}${(x.transfers || []).length ? " (" + x.transfers.length + " transfer)" : ""}`);
+      for (const t of x.transfers || []) {
+        lines.push(`  transfer ${t.amount} of ${t.token} from ${t.from} to ${t.to}`);
+      }
+      if (x.txNonce != null) lines.push(`nonce: ${x.txNonce}  type: ${x.txType ?? "?"}`);
+      let html = lines.join("\n");
+      // Failures also ask the trace API for the inner call error (if the
+      // node has one); that is the existing dig path.
+      if (x.verdict === false || x.verdict === null) {
+        const { result: d, error: err } = await txLogRoom({ verb: "dig", hash: x.hash });
+        if (err) html += "\n\ndig failed: " + (err.message || "");
+        else if (d?.notFailed) html += "\n\nthis tx did not fail";
+        else if (!d?.available) html += "\n\n" + (d?.pruned ? "cause not available: node pruned this tx's state" : "cause not available: node exposes no trace API");
+        else if (d.error) html += "\n\ninner call failed: " + d.error
+          + (d.revertData ? "\nrevert data: " + String(d.revertData).slice(0, 200) : "");
+        else html += "\n\ntrace available, but no failing frame was found.";
+      }
+      _txDig.set(e.hash, { open: true, html });
+      out.textContent = html;
+      det.disabled = false; det.textContent = "details";
+    };
+    row.appendChild(det);
+    row.appendChild(out);
     box.appendChild(row);
   }
 }
@@ -538,19 +583,19 @@ function fmtDuration(ms) {
   const s = Math.floor(ms / 1000);
   const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600),
         m = Math.floor((s % 3600) / 60), sec = s % 60;
-  if (d > 0) return `${d}d ${h}h ${m}m`;
-  if (h > 0) return `${h}h ${m}m`;
-  if (m > 0) return `${m}m ${sec}s`;
-  return `${sec}s`;
+  const p2 = (n) => String(n).padStart(2, "0");
+  return `${p2(d)}:${p2(h)}:${p2(m)}:${p2(sec)}`;
 }
 
-const _lockShadow = { state: null, timer: null, unlockedAt: null, unlockedBlock: null, unlockedSigner: null };
+const _lockShadow = { state: null, timer: null, sub: null, unlockedAt: null, unlockedBlock: null, unlockedSigner: null };
 
 function paintLockStatus(st) {
   const el = $("lockState"), tm = $("lockTimer");
   if (!el || !tm) return;
   if (st.error || st.unlocked == null) {
     if (_lockShadow.state !== "?") { _lockShadow.state = "?"; el.textContent = "—"; el.style.color = "#aaa"; }
+    const subEl = $("lockStateSub");
+    if (subEl && _lockShadow.sub !== "?") { _lockShadow.sub = "?"; subEl.textContent = ""; }
     if (_lockShadow.timer !== "?") { _lockShadow.timer = "?"; tm.textContent = "lock status unavailable"; }
     return;
   }
@@ -564,16 +609,23 @@ function paintLockStatus(st) {
     if (banner) banner.style.borderColor = color;
   }
   if (el.style.color !== color) el.style.color = color;
-  let text;
+  // The sub-line says what the state means; the timer shows the duration.
+  let sub = "";
   if (st.unlocked && st.unlockedAt) {
-    text = `unlocked ${fmtDuration(Date.now() - st.unlockedAt)} ago`;
+    sub = "the signer has spent";
   } else if (st.unlocked) {
-    text = "unlocked — the signer has spent";
+    sub = "the signer has spent";
   } else {
-    text = st.hdPathIndex != null
-      ? `secured — signer index ${st.hdPathIndex} has not spent yet`
-      : "secured — waiting for the signer's first transaction";
+    sub = st.hdPathIndex != null
+      ? `signer index ${st.hdPathIndex} has not spent yet`
+      : "waiting for the signer's first transaction";
   }
+  const subEl = $("lockStateSub");
+  if (subEl && _lockShadow.sub !== sub) { _lockShadow.sub = sub; subEl.textContent = sub; }
+  let text;
+  if (st.unlocked && st.unlockedAt) text = fmtDuration(Date.now() - st.unlockedAt);
+  else if (st.unlocked) text = "—";
+  else text = "";
   if (_lockShadow.timer !== text) { _lockShadow.timer = text; tm.textContent = text; }
 }
 
@@ -620,7 +672,7 @@ async function refreshLockStatus() {
 function tickLockTimer() {
   const tm = $("lockTimer");
   if (!tm || _lockShadow.state !== "UNLOCKED" || !_lockShadow.unlockedAt) return;
-  const text = `unlocked ${fmtDuration(Date.now() - _lockShadow.unlockedAt)} ago`;
+  const text = fmtDuration(Date.now() - _lockShadow.unlockedAt);
   if (_lockShadow.timer !== text) { _lockShadow.timer = text; tm.textContent = text; }
 }
 

@@ -1161,6 +1161,81 @@ async function txLogAppend(entry) {
   await chrome.storage.local.set({ [SK.TX_LOG]: list });
 }
 
+// Chain-side detail for a mined tx, from the receipt, the tx and its block —
+// no debug namespace. Returns the extra fields the log entry can show:
+// the tx's own to/from, the block time, the real cost, the decoded call
+// (selector against the wallet ABI), and the logs it emitted.
+async function txChainDetail(hash, rc) {
+  const detail = {};
+  try {
+    const tx = await provider.getTransaction(hash);
+    if (tx) {
+      detail.txTo = tx.to ?? null;             // the wallet contract (or a plain target)
+      detail.txFrom = tx.from ?? null;         // the signer that sent it
+      // ethers' Transaction carries the calldata as `data` (raw RPC: `input`).
+      detail.txInput = tx.data ?? tx.input ?? null;
+      detail.txValue = tx.value != null ? String(tx.value) : null;
+      detail.txNonce = tx.nonce != null ? Number(tx.nonce) : null;
+      detail.txType = tx.type != null ? Number(tx.type) : null;
+    }
+    if (rc.blockNumber != null) {
+      try {
+        const b = await provider.send("eth_getBlockByNumber",
+          ["0x" + Number(typeof rc.blockNumber === "number" ? rc.blockNumber : parseInt(rc.blockNumber, 16)).toString(16), false]);
+        if (b?.timestamp) detail.blockTime = Number(b.timestamp) * 1000;
+      } catch { /* no block time — fine */ }
+    }
+    if (rc.gasUsed != null) detail.gasUsed = String(rc.gasUsed);
+    if (rc.effectiveGasPrice != null) detail.gasPriceWei = String(BigInt(rc.effectiveGasPrice));
+    if (rc.gasUsed != null && rc.effectiveGasPrice != null) {
+      try { detail.feeWei = (BigInt(rc.gasUsed) * BigInt(rc.effectiveGasPrice)).toString(); } catch { /* skip */ }
+    }
+    // The call: decode the top-level input against the wallet ABI when it
+    // matches (transact / lock / setStipend / scrape), else keep the selector.
+    const input = detail.txInput ?? "";
+    if (input.length >= 10) {
+      detail.selector = input.slice(0, 10);
+      try {
+        const iface = PIPE_IFACE;
+        const f = iface.getFunction(detail.selector);
+        if (f) {
+          detail.fn = f.name;
+          const args = iface.decodeFunctionData(f, input);
+          if (f.name === "transact") {
+            detail.fnArgs = { to: args[0], value: String(args[1]), data: args[2] };
+          } else if (f.name === "lock") {
+            detail.fnArgs = { nextSigner: args[0], proofLen: (args[1] || []).length };
+          } else if (f.name === "setStipend") {
+            detail.fnArgs = { newStipend: String(args[0]) };
+          } else if (f.name === "scrape") {
+            detail.fnArgs = { to: args[0] };
+          }
+        }
+      } catch { /* unparseable input — the selector still shows */ }
+    }
+    // Logs: count plus the decoded ERC-20 Transfer-shaped ones (topic0 ==
+    // the canonical Transfer signature). The chain's receipts carry these
+    // even when the call succeeded, so they describe what moved.
+    const TRANSFER = "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef";
+    const logs = rc.logs || [];
+    detail.logCount = logs.length;
+    detail.transfers = logs
+      .filter((lg) => (lg.topics?.[0] || "").toLowerCase() === TRANSFER && (lg.topics || []).length >= 3)
+      .map((lg) => ({
+        token: lg.address,
+        from: "0x" + (lg.topics[1] || "").slice(26),
+        to: "0x" + (lg.topics[2] || "").slice(26),
+        amount: (() => { try { return BigInt(lg.data || "0x0").toString(); } catch { return "0"; } })(),
+      }));
+    // The wallet's own event (lock) if present.
+    detail.signerChanged = logs.some((lg) =>
+      (lg.topics?.[0] || "").toLowerCase() === ROTATION_TOPIC.toLowerCase());
+  } catch (e) {
+    console.error("[tx-log] chain detail failed:", e?.message || e);
+  }
+  return detail;
+}
+
 // Ask the node for the inner-call failure of a FAILED cargo tx. The trace
 // API is namespace-gated (Geth needs --http.api …,debug; many RPCs never
 // serve it), so the answer is a small discriminated result: { available:
@@ -1224,6 +1299,7 @@ async function checkWatchedTx() {
       // The log entry: verdict from the receipt, what-was-asked from the
       // watched payload snapshot (to/value/data when the send carried one).
       const { [SK.WATCHED_PAYLOAD]: wp } = await chrome.storage.session.get([SK.WATCHED_PAYLOAD]);
+      const detail = await txChainDetail(hash, rc);
       const logEntry = {
         hash,
         block: typeof rc.blockNumber === "number" ? rc.blockNumber : parseInt(rc.blockNumber, 16),
@@ -1234,6 +1310,7 @@ async function checkWatchedTx() {
         to: wp?.to ?? null,
         value: wp?.value ?? null,
         data: wp?.data ?? null,
+        ...detail,
       };
       if (cargoOk === false) {
         console.log(`[tx-watch] MINED with cargo FAILURE: ${hash} (block ${rc.blockNumber})`);
@@ -1562,6 +1639,25 @@ const PAGE_HANDLERS = {
       if ((msg.verb || "list") === "list") {
         const { [SK.TX_LOG]: list } = await chrome.storage.local.get([SK.TX_LOG]);
         return { list: Array.isArray(list) ? list : [] };
+      }
+      // detail: enrich a single entry from the chain (receipt + tx + block).
+      // Old entries predate the enrichment; this fills them in on demand
+      // and persists the result so the work is done once.
+      if (msg.verb === "detail") {
+        const hash = String(msg.hash || "");
+        if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) return { error: { message: "bad hash" } };
+        const { [SK.TX_LOG]: list } = await chrome.storage.local.get([SK.TX_LOG]);
+        const arr = Array.isArray(list) ? list : [];
+        const i = arr.findIndex((x) => x.hash === hash);
+        if (i < 0) return { error: { message: "not in the tx log" } };
+        const e = arr[i];
+        if (e.fn !== undefined || e.selector !== undefined) return { result: e };
+        const rc = await provider.getTransactionReceipt(hash).catch(() => null);
+        if (!rc) return { error: { message: "no receipt for this tx" } };
+        const detail = await txChainDetail(hash, rc);
+        arr[i] = { ...e, ...detail };
+        await chrome.storage.local.set({ [SK.TX_LOG]: arr });
+        return { result: arr[i] };
       }
       if (msg.verb === "dig") {
         const hash = String(msg.hash || "");

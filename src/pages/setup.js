@@ -18,7 +18,7 @@ import { renderSepoliaSetup, hasSepoliaSetup, renderFirstRunWarning,
          renderConnectChoice,
          renderLedgerWaiting, renderLedgerUSB, renderGenesisPending,
          renderTxAcceptance, renderWalletDeployed, renderAwaitingDeployment,
-         renderSendDialog, renderScrapeDialog,
+         renderSendDialog, renderScrapeDialog, renderSetStipendDialog,
          renderTxIncuded, renderSentReceipt } from "./screens.js";
 import { enterBalanceMode } from "./balance.js";
 import { pagePoll, beginInPageMine, endInPageMine } from "./screens.js";
@@ -316,6 +316,16 @@ const RENDER = {
     );
   },
 
+  softwareStipend() {
+    renderSetStipendDialog(
+      () => navigate(hashOf("softwareBalance")),
+      (hash) => {
+        chrome.storage.session.set({ sentHash: hash });
+        navigate(hashOf("software-included"));
+      },
+    );
+  },
+
   async "software-included"() {
     const { sentHash } = await chrome.storage.session.get(["sentHash"]);
     renderTxIncuded(() => navigate(hashOf("softwareBalance")), { hash: sentHash });
@@ -355,6 +365,16 @@ const RENDER = {
 
   ledgerSend() {
     renderSendDialog(
+      () => navigate(hashOf("ledgerBalance")),
+      (hash) => {
+        chrome.storage.session.set({ sentHash: hash });
+        navigate(hashOf("ledger-included"));
+      },
+    );
+  },
+
+  ledgerStipend() {
+    renderSetStipendDialog(
       () => navigate(hashOf("ledgerBalance")),
       (hash) => {
         chrome.storage.session.set({ sentHash: hash });
@@ -586,6 +606,7 @@ async function openPairTab() {
 
 const BALANCE_HOOKS_SOFTWARE = {
   onSend: () => navigate(hashOf("softwareSend")),
+  onSetStipend: () => navigate(hashOf("softwareStipend")),
   onConnectLedger: openPairTab, // chooser must live in a real tab (chromium#40233645)
   onDisconnect: () => {
     // THE BUTTON ONLY ASKS: "Delete software
@@ -597,6 +618,7 @@ const BALANCE_HOOKS_SOFTWARE = {
 
 const BALANCE_HOOKS_LEDGER = {
   onSend: () => navigate(hashOf("ledgerSend")),
+  onSetStipend: () => navigate(hashOf("ledgerStipend")),
   onConnectLedger: openPairTab, // chooser must live in a real tab (chromium#40233645)
   onDisconnect: () => {
     // Same instrumentation as the software hook (one law, two lanes): the

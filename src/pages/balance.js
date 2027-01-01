@@ -795,6 +795,17 @@ export async function enterBalanceMode(hooks, _onConnectLedger, _onDisconnect, l
     btn.onclick = hooks.onSend;
     $("sendSlot")?.appendChild(btn);
   }
+  // Set Stipend sits beside Send: one signed call changes the per-action
+  // allowance the contract pays the next signer.
+  if (hooks.onSetStipend) {
+    const btn = document.createElement("button");
+    btn.textContent = "Set Stipend";
+    btn.style.cssText = "width:50%;margin:0 0 12px;padding:7px;border:0;border-radius:6px;background:#3a3555;color:#ddd;font-size:13px;cursor:pointer;display:block;";
+    btn.dataset.balbtn = "1";
+    btn.title = "Change the per-action allowance the contract pays the next signer.";
+    btn.onclick = hooks.onSetStipend;
+    $("sendSlot")?.appendChild(btn);
+  }
   // The balance poll (#eth is the lifetime marker; a stop is returned).
   enterBalanceMode._timerStop?.();
   enterBalanceMode._timerStop = pagePoll("eth", async () => {

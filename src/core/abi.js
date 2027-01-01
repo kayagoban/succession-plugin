@@ -7,7 +7,9 @@ import { ethers } from "ethers";
 export const IFACE = new ethers.Interface([
   "function transact(address to, uint256 value, bytes data) payable",
   "function lock(address nextSigner, bytes32[] proof) payable",
+  "function setStipend(uint256 newStipend)",
   "function signer() view returns (address)",
+  "function stipend() view returns (uint256)",
   "function hdPathIndex() view returns (uint32)",
   "function blockOrigin() view returns (uint32)",
   "function transactionRoot() view returns (bytes32)",

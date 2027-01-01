@@ -193,6 +193,46 @@ export async function lockPending(cfg, log, DEVICE) {
   return hash;
 }
 
+// Set the stipend: the wallet contract's stipend is the per-action allowance
+// the contract pays the next signer. Same shape as lockPending — one signed
+// call from the current signer, straight at the wallet.
+export async function setStipendPending(cfg, newStipendWei, log, DEVICE) {
+  const provider = makeProvider(cfg);
+  log("reading kingdom from chain…");
+  const { crown, hdPathIndex: index, blockOrigin } = await readKingdom(provider, cfg.WALLET);
+  log(`crown: ${crown} (index ${index})`);
+  const kingPath = signerPath(blockOrigin, index);
+  const kingAddr = await DEVICE.getAddress(kingPath);
+  if (kingAddr.toLowerCase() !== crown.toLowerCase())
+    throw new Error(`Crown mismatch: chain says ${crown}, device derives ${kingAddr}`);
+  log("crown verified on device ✓");
+
+  const data = IFACE.encodeFunctionData("setStipend", [BigInt(newStipendWei)]);
+  const fee = await provider.getFeeData();
+  const nonce = await provider.getTransactionCount(kingAddr);
+  const gasLimit = await estimateGasLimit(provider, { from: kingAddr, to: cfg.WALLET, value: 0n, data }, log);
+  const tx = ethers.Transaction.from({
+    type: 2, chainId: cfg.CHAIN_ID, nonce, to: cfg.WALLET, value: 0n, data,
+    gasLimit,
+    maxFeePerGas: fee.maxFeePerGas ?? ethers.parseUnits("30", "gwei"),
+    maxPriorityFeePerGas: fee.maxPriorityFeePerGas ?? ethers.parseUnits("0.1", "gwei"),
+  });
+  log("THE LEDGER IS NOW ASKING — review and approve on the device screen");
+  const sig = await DEVICE.signTransaction(kingPath, tx.unsignedSerialized.replace(/^0x/, ""));
+  log("device signed ✓");
+  const signedTx = ethers.Transaction.from({
+    nonce, to: cfg.WALLET, value: 0n, data, type: 2, chainId: cfg.CHAIN_ID,
+    gasLimit,
+    maxFeePerGas: fee.maxFeePerGas ?? ethers.parseUnits("30", "gwei"),
+    maxPriorityFeePerGas: fee.maxPriorityFeePerGas ?? ethers.parseUnits("0.1", "gwei"),
+    signature: { r: "0x" + sig.r, s: "0x" + sig.s, v: typeof sig.v === "number" ? sig.v : parseInt(sig.v, 10) },
+  });
+  log("broadcasting…");
+  const hash = await provider.send("eth_sendRawTransaction", [signedTx.serialized]);
+  log("SUBMITTED: " + hash);
+  return hash;
+}
+
 export async function signMessagePending(pc, cfg, log, DEVICE) {
   const provider = makeProvider(cfg);
   // THE CEILING GUARD first: the plugin's policy check runs before the

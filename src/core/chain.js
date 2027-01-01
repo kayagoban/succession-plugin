@@ -6,15 +6,17 @@ import { IFACE } from "./abi.js";
 
 export async function readKingdom(provider, walletAddress) {
   const enc = (sig) => IFACE.encodeFunctionData(sig, []);
-  const [signer, idx, origin] = await Promise.all([
+  const [signer, idx, origin, stipendRaw] = await Promise.all([
     provider.call({ to: walletAddress, data: enc("signer()") }),
     provider.call({ to: walletAddress, data: enc("hdPathIndex()") }),
     provider.call({ to: walletAddress, data: enc("blockOrigin()") }),
+    provider.call({ to: walletAddress, data: enc("stipend()") }).catch(() => null),
   ]);
   return {
     crown: ethers.getAddress("0x" + signer.slice(26)),
     hdPathIndex: Number(idx),
     blockOrigin: Number(origin),
+    stipend: stipendRaw ? BigInt(stipendRaw).toString() : null,
   };
 }
 

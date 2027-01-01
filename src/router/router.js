@@ -100,6 +100,9 @@ export const ROUTES = {
                   // software detonation runs and the visitor returns to the
                   // funnel's start (rpc).
   softwareSend:   { guard: (c) => (c.walletOfRecord && !c.awaitingDeployment ? "" : "warning") },
+  // THE SET-STIPEND STEP: the allowance dialog for the wallet's current
+  // signer (the same shape as softwareSend).
+  softwareStipend: { guard: (c) => (c.walletOfRecord && !c.awaitingDeployment ? "" : "warning") },
   "software-included": { guard: (c) => (c.walletOfRecord ? "" : "warning") },
   // softwareUnlock DELETED: the password prompt
   // is abolished with the retired lock design. Strays to #/softwareUnlock fall through
@@ -144,6 +147,7 @@ export const ROUTES = {
                   // software lane; on success the ledger detach runs and the
                   // visitor returns to the funnel (warning).
   ledgerSend:     { guard: (c) => (c.walletOfRecord ? "" : "warning") },
+  ledgerStipend:  { guard: (c) => (c.walletOfRecord ? "" : "warning") },
   "ledger-included": { guard: (c) => (c.walletOfRecord ? "" : "warning") },
 };
 

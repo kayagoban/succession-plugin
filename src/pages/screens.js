@@ -1054,6 +1054,63 @@ export function renderSendDialog(onBack, onSent) {
   attachWatermark();
 }
 
+// ------------------------------------------------------------ set stipend dialog
+// The stipend is the per-action allowance the contract pays the next signer.
+// This dialog collects a new amount in ETH and hands it to the worker's
+// setStipendRequest room (confirm window → setStipendPending → broadcast →
+// watch) — the same shape as the send dialog's dispatch.
+export function renderSetStipendDialog(onBack, onSent) {
+  trace("setStipendDialog");
+  document.body.innerHTML = `
+    <h1>Set Stipend</h1>
+    <div class="note">The stipend is the per-action allowance the contract pays the next signer, so schedule signatures never need ETH of their own. The new amount takes effect from the next lock.</div>
+    <div class="row"><span>new stipend (ETH)</span><input id="ssAmt" placeholder="0.03" style="width:120px;background:#222;color:#eee;border:1px solid #444;border-radius:4px;padding:4px;"></div>
+    <div class="row"><span>current</span><span class="v" id="ssCur">—</span></div>
+    <div class="btns">
+      <button id="ssCancel" style="background:#333;color:#ccc;flex:1;">Cancel</button>
+      <button id="ssGo" style="background:#6d4aff;color:#fff;flex:1;">Review</button>
+    </div>
+    <div id="ssErr" class="warnbox" style="display:none;"></div>`;
+  attachWatermark();
+  // Show the current stipend (read from the chain when a wallet is on record).
+  (async () => {
+    try {
+      const w = await getCurrentWallet();
+      if (!w) return;
+      const p = new JsonRpcProvider(await getRpc(), CHAIN_ID, { staticNetwork: true });
+      const raw = await p.call({ to: w, data: "0x" + ethers.id("stipend()").slice(2, 10) });
+      const v = ethers.AbiCoder.defaultAbiCoder().decode(["uint256"], raw)[0];
+      const el = $("ssCur");
+      if (el) el.textContent = (Number(v) / 1e18).toFixed(4) + " ETH";
+    } catch { /* leave the dash */ }
+  })();
+  $("ssCancel").onclick = onBack;
+  $("ssGo").onclick = () => submitSetStipend(onSent);
+}
+
+async function submitSetStipend(onSent) {
+  const errBox = $("ssErr");
+  const err = (m) => { errBox.style.display = "block"; errBox.textContent = m; };
+  const amtStr = $("ssAmt").value.trim();
+  if (!(parseFloat(amtStr) >= 0)) { err("Stipend must be a non-negative number."); return; }
+  let wei;
+  try { wei = ethers.parseEther(amtStr); } catch (e) { err("Could not parse amount: " + (e?.message || e)); return; }
+  errBox.style.display = "none";
+  $("ssGo").disabled = true;
+  $("ssGo").textContent = "Opening confirmation…";
+  try {
+    const resp = await chrome.runtime.sendMessage({ method: "setStipendRequest", params: [wei.toString()] });
+    if (resp?.error) throw new Error(resp.error.message || String(resp.error));
+    if (!resp?.result) throw new Error("no response from worker");
+    onSent(resp.result);
+  } catch (e) {
+    errBox.style.display = "block";
+    errBox.textContent = e.code === 4001 ? "Set stipend rejected or timed out." : ("Set stipend failed: " + (e?.message || e));
+    $("ssGo").disabled = false;
+    $("ssGo").textContent = "Review";
+  }
+}
+
 // Build txParams from the dialog (validation here, encoding here, dispatch
 // by the caller). Token sends encode transfer(to, amount) via the ABI
 // encoder — never hand-packed (PHILOSOPHY law); amounts in the token's own

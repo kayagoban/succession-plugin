@@ -21,7 +21,7 @@
 // suspenders pin: an unexpected pathname logs loudly instead of guessing.
 
 import { ethers, JsonRpcProvider } from "ethers";
-import { signPending, signMessagePending, scrapePending, lockPending } from "../signing/pipelines.js";
+import { signPending, signMessagePending, scrapePending, lockPending, setStipendPending } from "../signing/pipelines.js";
 import { underfundCheck, serialSignPersonal, serialSignTypedData, makeProofBuilder, VALIDITY_WINDOW_BLOCKS, windowOfJS, MESSAGE_LANE_ROOT, anchorArtifact, makeLeanArtifact, xpubForLane } from "succession-library-js";
 // // @ledgerhq dependency removed (npm audit: it was the sole carrier of every advisory; the ledger lane rests and never bundled it). Re-add on lane resurrection.
 // import TransportWebUSB from "@ledgerhq/hw-transport-webusb";
@@ -313,6 +313,51 @@ function confirmMode(pc) {
       if (msg?.kind === "lock-mined") window.__onLockMined(msg);
       return false;
     });
+    (async () => {
+      const myWallet = await getCurrentWallet();
+      try { $("bal").textContent = fmtEth(await provider.getBalance(myWallet || WALLET)); }
+      catch { $("bal").textContent = "?"; }
+    })();
+    $("rej").onclick = () => finish({ kind: "done", error: "User rejected the transaction" });
+    $("apr").onclick = async () => {
+      $("apr").disabled = true;
+      $("rej").disabled = true;
+      let unlocked = true;
+      try {
+        const gate = await chrome.runtime.sendMessage({ kind: "signUnlockGate" });
+        unlocked = !!gate?.ok;
+      } catch { unlocked = false; }
+      if (!unlocked) {
+        $("apr").disabled = false; $("rej").disabled = false;
+        return;
+      }
+      $("apr").style.background = "#2ecc71";
+      $("apr").style.color = "#fff";
+      $("apr").textContent = "\u2713";
+      signing = true;
+      try {
+        await doSign();
+      } catch (e) {
+        finish({ kind: "done", error: e?.message || String(e) });
+      }
+    };
+    armConfirmFit();
+    return;
+  }
+  // THE SET-STIPEND MODE: change the per-action allowance the contract pays
+  // the next signer. Same shape as the lock mode: one signed call from the
+  // current signer straight at the wallet.
+  if (pc.setStipend) {
+    const cur = Number(pc.currentStipend || 0) / 1e18;
+    const next = Number(pc.newStipend || 0) / 1e18;
+    document.body.innerHTML = `
+    <h1>Set the stipend?</h1>
+    <div class="addr" id="bal">${pc.walletBalance ? fmtEth(pc.walletBalance) : "…"}</div>
+    <div class="row"><span>current stipend</span><span class="v">${cur.toFixed(4)} ETH</span></div>
+    <div class="row"><span>new stipend</span><span class="v">${next.toFixed(4)} ETH</span></div>
+    <div class="note">The stipend is the per-action allowance the contract pays the next signer so schedule signatures never need ETH of their own. Changing it takes one signed call from the current signer; the new amount takes effect from the next lock.</div>
+    <div class="btns"><button id="rej">Cancel</button><button id="apr">Sign Set Stipend</button></div>`;
+    attachWatermark();
     (async () => {
       const myWallet = await getCurrentWallet();
       try { $("bal").textContent = fmtEth(await provider.getBalance(myWallet || WALLET)); }
@@ -936,6 +981,10 @@ async function doSign() {
       setTimeout(() => resolve({ kind: "lock-timeout" }), 600000);
     });
     return;
+  } else if (pc.setStipend) {
+    const hash = await setStipendPending(signCfg, pc.newStipend, announce, await effectiveDevice(CHAIN_ID));
+    announce("SUBMITTED: " + hash);
+    finish({ kind: "done", hash });
   } else if (pc.scrape) {
     const hash = await scrapePending(pc.to, signCfg, announce, await effectiveDevice(CHAIN_ID));
     announce("SUBMITTED: " + hash);

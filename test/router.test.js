@@ -60,10 +60,12 @@ test("PROMISE 1: deep-links land truthfully — the matrix", () => {
     softwareGenesis: "rpc", softwareFunding: "rpc", "software-tx": "rpc",
     softwareBalance: "warning", softwareYouSureAboutThat: "warning", softwareScrape: "warning",
     softwareSend: "warning", "software-included": "warning",
+    softwareStipend: "warning",
     softwareDeployed: "rpc", ledgerGenesis: "rpc", ledgerUSB: "ledgerUSB",
     ledgerDeployed: "rpc",
     ledgerBalance: "warning", ledgerYouSureAboutThat: "warning", ledgerScrape: "warning",
     ledgerSend: "warning", "ledger-included": "warning",
+    ledgerStipend: "warning",
   };
   for (const r of Object.keys(ROUTES)) {
     const expected = VIRGIN_LANDS[r];

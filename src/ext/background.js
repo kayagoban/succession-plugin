@@ -763,6 +763,37 @@ async function handleLockRequest() {
   });
 }
 
+// THE SET-STIPEND PATH: the balance page's Set Stipend button knocks
+// {method:"setStipendRequest", params:[newStipendWei]}; the worker opens the
+// SAME confirm window in its setStipend mode, the window signs via
+// setStipendPending, and the worker answers the hash.
+async function confirmSetStipendWithUser(details) {
+  const done = waitFor("done", 300000);
+  await openConfirmWindow("succession-setstipend", details);
+  const msg = await done;
+  chrome.action.setBadgeText({ text: "" });
+  chrome.storage.session.remove(SK.PENDING_CONFIRM);
+  if (msg.hash) {
+    await afterBroadcast(msg.hash, null);
+    return msg.hash;
+  }
+  throw { code: 4001, message: msg.error || "rejected" };
+}
+
+async function handleSetStipendRequest(newStipendWei) {
+  const walletAddr = await resolveWallet();
+  const walletBalance = await provider.getBalance(walletAddr);
+  const kd = await readKingdom(provider, walletAddr);
+  await confirmSetStipendWithUser({
+    setStipend: true,
+    origin: null,
+    newStipend: String(newStipendWei),
+    currentStipend: String(kd.stipend ?? "0"),
+    hdPathIndex: kd.hdPathIndex,
+    walletBalance: walletBalance.toString(),
+  });
+}
+
 // ---------- the ERC translation (D2): dapp send -> transact ----------
 // Dapp tx params arrive as hex strings (EIP-1193 convention). Normalize.
 function num(x) {
@@ -1490,7 +1521,21 @@ chrome.action.onClicked.addListener(async (tab) => {
 // -> failure. Nothing else sounds.
 const audio = makeAudio({ ensureOffscreen, log: (line) => console.log(line) });
 
-// Re-check on worker wake: a fresh session inherits the watch state.
+// Re-check on worker wake: a fresh session inherits the watch state. The
+// alarm may have been wiped by a reload while a watch was pending — re-arm
+// it from the stored hash so the receipt is still seen.
+(async () => {
+  try {
+    const { [SK.WATCHING_TX]: pending } = await chrome.storage.session.get([SK.WATCHING_TX]);
+    if (pending) {
+      const al = await chrome.alarms.get(WATCH_ALARM);
+      if (!al) {
+        await chrome.alarms.create(WATCH_ALARM, { when: Date.now() + WATCH_REARM_MS });
+        console.log(`[tx-watch] re-armed after wake: ${pending}`);
+      }
+    }
+  } catch (e) { console.error("[tx-watch] wake re-arm failed:", e?.message || e); }
+})();
 checkWatchedTx().catch?.(() => {});
 const UNDERFUNDED_ALARM = "underfunded-check";
 chrome.alarms.create(UNDERFUNDED_ALARM, { periodInMinutes: UNDERFUNDED_PERIOD_MIN }).catch?.(() => {});
@@ -1929,6 +1974,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.method === "lockRequest") {
     if (sender.id !== chrome.runtime.id) return false;
     handleLockRequest()
+      .then((result) => sendResponse({ result }))
+      .catch((e) => sendResponse({ error: { code: e.code ?? -32603, message: e.message ?? String(e) } }));
+    return true;
+  }
+  // THE SET-STIPEND BUTTON on the balance page: same sender-gate, same answer
+  // shape as lock; the window confirms, the window signs via setStipendPending.
+  if (msg?.method === "setStipendRequest") {
+    if (sender.id !== chrome.runtime.id) return false;
+    handleSetStipendRequest(msg.params?.[0])
       .then((result) => sendResponse({ result }))
       .catch((e) => sendResponse({ error: { code: e.code ?? -32603, message: e.message ?? String(e) } }));
     return true;

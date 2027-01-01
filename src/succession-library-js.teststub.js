@@ -84,3 +84,12 @@ export const merkle_buildSlice = () => ({ parts: new Map(), root: null });
 export const merkle_pathInSlice = () => ({ leafIndex: 0, siblings: [] });
 export const merkle_partSizeFor = () => 4;
 export const merkle_partRanges = () => [];
+
+// THE WALLET TREE SEAM (balance page's message-signer rows + screens' wallet
+// tree build): the stub mirrors the library's names so the bundle compiles.
+export const windowStartJS = (scheduleOrigin, validityWindow, i) =>
+  Number(scheduleOrigin) + Number(i) * Number(validityWindow);
+export const walletStemXpub = (_mnemonic, _blockOrigin) => "xpub" + "2".repeat(20);
+export const walletFoldSMP = async () => ({ root: "0x" + "22".repeat(32), width: 4, partSize: 2, partRoots: [] });
+export const walletFirstKey = (_stemXpub) => "0x" + "aa".repeat(20);
+export const makeLeanArtifactFast = (a) => ({ version: 1, kind: "lean", ...a });

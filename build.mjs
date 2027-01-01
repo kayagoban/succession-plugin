@@ -14,6 +14,7 @@ await esbuild.build({
     offscreen: "src/offscreen.js",
     "mine-worker": "src/mine-worker.js",
     "chunk-worker": "src/chunk-worker.js",
+    "wallet-worker": "src/wallet-worker.js",
     "probe_panel.bundle": "src/probe_panel.js",
   },
   outdir: "dist",

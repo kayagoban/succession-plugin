@@ -5,12 +5,12 @@
 // PRIVACY: carries OUR instance addresses and LAN RPC endpoint. Gitignored
 // (see .gitignore); never enters history.
 
-export const RPC = "https://ethereum-sepolia-rpc.publicnode.com";
+export const RPC = "http://192.168.1.151:8546";
 export const CHAIN_ID = 11155111;
 
-// current era: 0x11DC37283fe305A93275bF6E49CdfFB278C1C9f7 @ 0x33bba6aDE2098282abFfbe8A5C81a02a43BcA514
+// current era: 0x11DC37283fe305A93275bF6E49CdfFB278C1C9f7 @ 0xc66820d8a93100a8F7C25d739CD1B253A6EfCC43
 export const WALLET = "0x11DC37283fe305A93275bF6E49CdfFB278C1C9f7";
-export const REGISTRY = "0x33bba6aDE2098282abFfbe8A5C81a02a43BcA514";
+export const REGISTRY = "0xc66820d8a93100a8F7C25d739CD1B253A6EfCC43";
 export const FAMILY = "44'/60'/235711'/0/"; // device template, no m/ prefix
 
 // Token registry — mirrors public_constants.TOKENS (all chains, one list). Each contract

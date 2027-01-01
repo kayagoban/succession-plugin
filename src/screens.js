@@ -32,7 +32,8 @@
 // the screens, not the decision.
 
 import { getRpc, getCurrentWallet, CHAIN_ID, WALLET, FAMILY, SEPOLIA_SETUP_KEY, REGISTRY } from "./mode.js";
-import { mineSchedule, mineFromXpub, xpubForLane, makeLeanArtifact, STIPEND_WEI, VALIDITY_WINDOW_BLOCKS, MAX_HEIGHT_AHEAD_BLOCKS, MESSAGE_LANE_ROOT, windowStartJS } from "succession-library-js";
+import { mineSchedule, mineFromXpub, xpubForLane, makeLeanArtifact, STIPEND_WEI, VALIDITY_WINDOW_BLOCKS, MAX_HEIGHT_AHEAD_BLOCKS, MESSAGE_LANE_ROOT, windowStartJS,
+         walletStemXpub, walletFoldSMP, walletFirstKey } from "succession-library-js";
 import { REGISTRY_IFACE } from "./abi.js";
 import { ethers, JsonRpcProvider } from "ethers";
 import { createSoftwareWallet, loadMnemonic } from "./keystore.js";
@@ -631,11 +632,12 @@ export function renderGenesisPending(onNext, onCancel, opts = {}) {
   // summits in log levels. Base-shift-correct by construction (each part
   // carries its own getSize(offset) shift; the merge runs at the origin).
   const xpub = opts.mnemonic ? xpubForLane(opts.mnemonic) : undefined;
+  let walletTreeArt = null;
   // THE STOP-WIRED MINE: the promise is kept,
   // so Back can terminate the worker FIRST, then navigate — no orphaned
   // folding in the dark.
   return viewGenesisPending({
-    note: "Your wallet is being prepared. 4 years' worth of signing addresses will be mined and folded into a single cryptographic commitment.",
+    note: "Your wallet is being prepared. 4 years' worth of signing addresses will be mined and folded into a single cryptographic commitment, along with the wallet's key list.",
     runMine: async (onProgress) => {
       const mine = opts.mine || defaultMine;
       // THE SCHEDULE'S ORIGIN IS READ ONCE, HERE: the block the schedule
@@ -652,11 +654,66 @@ export function renderGenesisPending(onNext, onCancel, opts = {}) {
         onProgress,
       });
     },
+    // THE WALLET'S KEY LIST (the second product): the family lane
+    // m/44'/60'/235711'/<blockOrigin>'/<index>, 2^18 leaves. blockOrigin is
+    // the deploy block, read here once — the collision-breaker for the seat.
+    runWalletTree: (opts.mnemonic || opts.ledgerWalletTree) ? async (onProgress) => {
+      const blockOrigin = opts.blockOrigin ?? await (await makeRpcProvider()).getBlockNumber();
+      if (opts.ledgerWalletTree) {
+        walletTreeArt = await opts.ledgerWalletTree({ blockOrigin, onProgress });
+      } else {
+        walletTreeArt = await buildWalletTree({ mnemonic: opts.mnemonic, blockOrigin, onProgress });
+      }
+      return walletTreeArt;
+    } : undefined,
     // : Back = KILL THE MINE DIRECTLY (the worker
     // registry, no promise choreography), THEN navigate to choice.
     onCancel: () => { stopActiveMiner(); onCancel(); },
-    onNext: (art) => onNext({ ...opts, schedule: art }),
+    onNext: (art) => onNext({ ...opts, schedule: art, walletTree: walletTreeArt }),
   });
+}
+
+// THE WALLET'S KEY LIST (the genesis step after the schedule): the family
+// lane m/44'/60'/235711'/<blockOrigin>'/<index>, 2^18 leaves, folded by the
+// same SMP fan as the schedule mine — a small part per worker, the pool
+// across the cores. Records blockOrigin (the deploy block, read once here)
+// and transactionRoot (the fold) for createWallet and for the wallet's life.
+export const WALLET_TREE_WIDTH = 1 << 18;   // 262,144 keys
+export const WALLET_TREE_PART = 2048;
+
+async function walletTreeMine({ mnemonic, blockOrigin, count, partLeaves, onProgress }) {
+  const t0 = Date.now();
+  let folded = 0;
+  const onSummit = (n) => {
+    folded += n;
+    onProgress?.({ phase: "wallet", done: folded, total: count, ms: Date.now() - t0 });
+  };
+  onProgress?.({ phase: "wallet", done: 0, total: count, ms: 0 });
+  const stemXpub = walletStemXpub(mnemonic, blockOrigin);
+  const result = await walletFoldSMP({
+    stemXpub, width: count, partLeaves,
+    cap: 8,
+    onSummit,
+    spawn: async () => {
+      const w = new Worker(chrome.runtime.getURL("wallet-worker.js"));
+      return {
+        postMessage: (m) => w.postMessage(m),
+        set onmessage(f) { w.onmessage = f; },
+        set onerror(f) { w.onerror = f; },
+        terminate: () => w.terminate(),
+      };
+    },
+  });
+  return { transactionRoot: result.root, width: count, blockOrigin, stemXpub,
+           partSize: result.partSize, partRoots: result.partRoots,
+           firstSigner: walletFirstKey(stemXpub) };
+}
+
+// The genesis screen shows BOTH products: the message schedule (the existing
+// mine) and the wallet's key list (this fold), each with its own bar.
+export async function buildWalletTree({ mnemonic, blockOrigin, count = WALLET_TREE_WIDTH,
+                                        partLeaves = WALLET_TREE_PART, onProgress }) {
+  return walletTreeMine({ mnemonic, blockOrigin, count, partLeaves, onProgress });
 }
 
 // The funding amount the deployment transaction carries. The project default
@@ -755,8 +812,8 @@ export function renderTxAcceptance(onSign, onCancel, opts = {}) {
   const rows = [
     ["target", `SuccessionRegistry (${REGISTRY})`],
     ["call", "createWallet()"],
-    ["firstSigner", `${FAMILY}<hdPathIndex> → (deriving…)`],
-    ["hdPathIndex", `${opts.hdPathIndex ?? "(read at sign)"} — the block the client read`],
+    ["firstSigner", `44'/60'/235711'/<blockOrigin>'/0 → (deriving…)`],
+    ["blockOrigin", `${opts.blockOrigin ?? "(read at sign)"} — the block the client read`],
     ["scheduleOrigin", `${opts.scheduleOrigin ?? "(from the mine)"}`],
     ["funding (msg.value)", `${amountEth} ETH`],
     ["stipend", fmtEth4(STIPEND_WEI)],
@@ -774,16 +831,17 @@ export function renderTxAcceptance(onSign, onCancel, opts = {}) {
     note: "These are the values that will be submitted. Sign authorises the device to sign and the wallet to be deployed.",
     onSign: async () => {
       const dev = await effectiveDevice(CHAIN_ID);
-      // THE BLOCK CLOCK NAMES THE SEAT: read the current block (x), derive
-      // the first signer at m/44'/60'/235711'/0/<x>, hand both to createWallet.
-      const hdPathIndex = opts.hdPathIndex ?? await (await makeRpcProvider()).getBlockNumber();
-      const firstSignerPath = `${FAMILY}${hdPathIndex}`;
+      // THE DEPLOY BLOCK NAMES THE FAMILY: read the current block (x), derive
+      // the first signer at m/44'/60'/235711'/<x>'/0, hand both to createWallet.
+      const blockOrigin = opts.blockOrigin ?? await (await makeRpcProvider()).getBlockNumber();
+      const firstSignerPath = `44'/60'/235711'/${blockOrigin}'/0`;
       const addr = await dev.getAddress(firstSignerPath);
       const row = document.querySelector('[data-k="firstSigner"]');
       if (row) row.textContent = `${firstSignerPath} → ${addr}`;
       opts.firstSigner = addr; opts.firstSignerPath = firstSignerPath;
-      opts.hdPathIndex = hdPathIndex;
-      opts.scheduleOrigin = opts.scheduleOrigin ?? opts.schedule?.scheduleOrigin ?? hdPathIndex;
+      opts.blockOrigin = blockOrigin;
+      opts.hdPathIndex = opts.hdPathIndex ?? 0;
+      opts.scheduleOrigin = opts.scheduleOrigin ?? opts.schedule?.scheduleOrigin ?? blockOrigin;
       onSign(opts);
     },
     onCancel,
@@ -1172,11 +1230,22 @@ function ensureBalanceScaffold(lane) {
                cursor:pointer;font-size:12px;padding:2px 6px;line-height:1;flex:none;">etherscan</button>
     </div>
     <hr style="border:0;border-top:1px solid #2a2440;margin:12px 0;">
+    <div id="lockBanner" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:8px;background:#22203a;border:1px solid #2a2440;">
+      <div>
+        <div id="lockState" style="font-weight:bold;font-size:18px;letter-spacing:0.02em;">—</div>
+        <div id="lockTimer" style="font-size:12px;color:#aaa;">—</div>
+      </div>
+      <button id="lockBtn" style="background:#6d4aff;color:#fff;border:0;border-radius:6px;padding:8px 14px;font-size:13px;cursor:pointer;flex:none;" title="Hand the wallet to the next key in its committed list. The new key becomes the signer; the old one can no longer spend.">Lock</button>
+    </div>
+    <hr style="border:0;border-top:1px solid #2a2440;margin:12px 0;">
     <div class="row"><span id="netLabel">ETH</span><span class="bal" id="eth">—</span></div>
     <div id="tokens"></div>
     <hr style="border:0;border-top:1px solid #2a2440;margin:12px 0;">
-    <div style="font-weight:bold;font-size:16px;margin-bottom:6px;">SuccessionWallet variables</div>
+    <div style="font-weight:bold;font-size:16px;margin-bottom:6px;">Transaction wallet</div>
     <div id="fields"></div>
+    <hr style="border:0;border-top:1px solid #2a2440;margin:12px 0;">
+    <div style="font-weight:bold;font-size:16px;margin-bottom:6px;">Signer</div>
+    <div id="signerFields"></div>
     <div id="sendSlot"></div>
     <hr style="border:0;border-top:1px solid #2a2440;margin:12px 0;">
     <div style="font-weight:bold;font-size:16px;margin-bottom:6px;">Pending signing requests</div>
@@ -1213,9 +1282,8 @@ function ensureBalanceScaffold(lane) {
 // The readout of every public field on SuccessionWallet
 // ): blockchain engineers get the contract's whole state on the
 // balance page. One eth_call per getter, rebuilt on the page's own poll.
-const WALLET_FIELDS = ["signer", "hdPathIndex", "stipend", "scheduleOrigin",
-  "validityWindow", "maxHeightAhead", "serialRoot", "scheduleWidth", "messageSigner"];
-// Shadow: the last text written per field. The poll re-reads every pass;
+const WALLET_FIELDS = ["signer", "hdPathIndex", "blockOrigin", "stipend", "scheduleOrigin",
+  "validityWindow", "maxHeightAhead", "serialRoot", "scheduleWidth", "messageSigner"];// Shadow: the last text written per field. The poll re-reads every pass;
 // textContent is written only when the value actually changed, so the rows
 // never flicker (no innerHTML wipe, no "…" placeholder after first paint).
 // Keyed on the BOX element too: a rebuilt scaffold makes a fresh #fields,
@@ -1252,7 +1320,8 @@ function rollPath(hp, prev, next) {
 const FIELD_TIPS = {
   "signer": "The account currently in charge of the wallet's transactions — it signs sends and contract calls. Changes on its own as the schedule advances — one key per time window, retired automatically.",
   "messageSigner": "The address that signs serial message signatures RIGHT NOW — valid only while its window is current. It changes on its own every validityWindow blocks as the schedule advances (not tied to hdPathIndex).",
-  "hdPathIndex": "Which key in the schedule is currently in charge (0 = the first). Advances one step per window.",
+  "hdPathIndex": "Position in the wallet's committed key list that the current signer holds (0 = the first). Advances one step per lock.",
+  "blockOrigin": "The block height read at deployment — the family segment of the key derivation, m/44'/60'/235711'/<blockOrigin>'/<hdPathIndex>. Two wallets from one seed get different families, so the same index names different keys.",
   "stipend": "The per-action allowance the contract pays from its own balance, so schedule signatures never need ETH of their own.",
   "scheduleOrigin": "The block the wallet was created at. Every schedule window is counted from here.",
   "validityWindow": "How long each signing key is valid: one window, one key. When the window closes the key is retired and the next one takes over.",
@@ -1262,24 +1331,31 @@ const FIELD_TIPS = {
 };
 async function fieldRows(myWallet) {
   const box = $("fields");
+  const sbox = $("signerFields");
   if (!box) return;
   if (_fields.box !== box || _fields.wallet !== myWallet) {
     _fields.box = box; _fields.wallet = myWallet; _fields.nodes = {}; _fields.shadow = {};
     box.innerHTML = "";
+    if (sbox) sbox.innerHTML = "";
     for (const name of WALLET_FIELDS) {
       const el = document.createElement("div");
       el.className = "row";
       const LABEL = { signer: "signer (transactions)", messageSigner: "current valid message signer" };
       el.innerHTML = name === "messageSigner"
         ? `<span title="${FIELD_TIPS[name] || ""}">${LABEL[name] || name}</span><span class="v" title="${FIELD_TIPS[name] || ""}"><span class="roller" id="msgSignerVal"><span class="rollcol"><span class="line">…</span></span></span></span>`
+        : name === "signer"
+        ? `<span title="${FIELD_TIPS[name] || ""}">${LABEL[name] || name}</span><span class="v" title="${FIELD_TIPS[name] || ""}"><span class="roller" id="signerVal"><span class="rollcol"><span class="line">…</span></span></span></span>`
         : `<span title="${FIELD_TIPS[name] || ""}">${LABEL[name] || name}</span><span class="v" title="${FIELD_TIPS[name] || ""}">…</span>`;
-      box.appendChild(el);
-      _fields.nodes[name] = name === "messageSigner" ? el.querySelector("#msgSignerVal") : el.querySelector(".v");
+      // THE SECTION SPLIT: the message signer lives in the Signer section
+      // (below the rule); every transaction-wallet field stays above it.
+      (name === "messageSigner" && sbox ? sbox : box).appendChild(el);
+      _fields.nodes[name] = name === "messageSigner" ? el.querySelector("#msgSignerVal")
+        : name === "signer" ? el.querySelector("#signerVal") : el.querySelector(".v");
       if (name === "hdPathIndex") {
         // HDPath label under hdPathIndex: the current signer lane path for index n.
         const hp = document.createElement("div");
         hp.className = "row";
-        hp.innerHTML = `<span style="color:#90ee90;" title="The derivation path of the TRANSACTION signer — the key signing sends and contract calls right now. Read-only; the schedule advances it for you.">transaction signer HDPath</span><span class="v" id="hdPathVal" style="color:#90ee90;" title="m/44'/60'/235711'/0/<n> — the <n> is the current window's index. Distinct from the message lane below: messages and transactions speak with different keys.">—</span>`;
+        hp.innerHTML = `<span style="color:#90ee90;" title="The derivation path of the TRANSACTION signer — the key signing sends and contract calls right now. Read-only; advancing hdPathIndex advances it.">transaction signer HDPath</span><span class="v" id="hdPathVal" style="color:#90ee90;" title="m/44'/60'/235711'/<blockOrigin>'/<hdPathIndex> — the family segment is the deploy block (blockOrigin), the last segment is the position in the committed key list. Distinct from the message lane below: messages and transactions speak with different keys.">—</span>`;
         box.appendChild(hp);
       }
       if (name === "messageSigner") {
@@ -1368,13 +1444,23 @@ async function fieldRows(myWallet) {
     if (!node) return;
     if (name === "messageSigner") return; // handled in the async pass below
     if (_fields.shadow[name] === results[i]) return;
+    const prev = _fields.shadow[name];
     _fields.shadow[name] = results[i];
-    node.textContent = results[i];
-    if (name === "hdPathIndex") {
-      const hp = document.getElementById("hdPathVal");
-      if (hp) hp.textContent = `m/44'/60'/235711'/0/${results[i]}`;
-    }
+    // THE TRANSACTION SIGNER rolls like the message signer: its row is a
+    // roller (clipped window over a column of lines), so a rotation (lock)
+    // slides the old address out and the new one in.
+    if (name === "signer") rollPath(node, prev, results[i]);
+    else node.textContent = results[i];
   });
+  // The HDPath row is written from BOTH answers (blockOrigin and hdPathIndex
+  // land in the same pass — reading the shadow mid-loop races the order of
+  // WALLET_FIELDS and showed "undefined").
+  {
+    const hp = document.getElementById("hdPathVal");
+    const bo = _fields.shadow["blockOrigin"];
+    const hd = _fields.shadow["hdPathIndex"];
+    if (hp && bo != null && hd != null) hp.textContent = `m/44'/60'/235711'/${bo}/${hd}`;
+  }
   // THE MESSAGE SIGNER PASS (async — it reads the block height): the
   // index is the WINDOW CLOCK's (the protocol's own law, SerialSigner.sol),
   // never hdPathIndex: idx = (now − scheduleOrigin) / validityWindow, all
@@ -1455,6 +1541,113 @@ async function tokenRows(myWallet) {
   });
 }
 
+// ---- THE LOCK BANNER (the lock-wallet design) ----------------------------
+// Prominent status + a timer since the last unlock. "Unlocked" = the current
+// signer key has sent a transaction since it became the signer; the timer
+// counts from that first transaction. The worker's lockStatus room owns the
+// derivation (chain reads + the plugin's own txLog).
+function fmtDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  const s = Math.floor(ms / 1000);
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600),
+        m = Math.floor((s % 3600) / 60), sec = s % 60;
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m`;
+  if (m > 0) return `${m}m ${sec}s`;
+  return `${sec}s`;
+}
+const _lockShadow = { state: null, timer: null, unlockedAt: null, unlockedBlock: null, unlockedSigner: null };
+function paintLockStatus(st) {
+  const el = $("lockState"), tm = $("lockTimer");
+  if (!el || !tm) return;
+  if (st.error || st.unlocked == null) {
+    if (_lockShadow.state !== "?") { _lockShadow.state = "?"; el.textContent = "—"; el.style.color = "#aaa"; }
+    if (_lockShadow.timer !== "?") { _lockShadow.timer = "?"; tm.textContent = "lock status unavailable"; }
+    return;
+  }
+  const state = st.unlocked ? "UNLOCKED" : "SECURED";
+  const color = st.unlocked ? "#e74c3c" : "#2ecc71";
+  _lockShadow.unlockedAt = st.unlockedAt ?? null;
+  if (_lockShadow.state !== state) {
+    _lockShadow.state = state;
+    el.textContent = state;
+    const banner = $("lockBanner");
+    if (banner) banner.style.borderColor = color;
+  }
+  if (el.style.color !== color) el.style.color = color;
+  let text;
+  if (st.unlocked && st.unlockedAt) {
+    text = `unlocked ${fmtDuration(Date.now() - st.unlockedAt)} ago`;
+  } else if (st.unlocked) {
+    text = "unlocked — the signer has spent";
+  } else if (!st.unlocked) {
+    text = st.hdPathIndex != null
+      ? `secured — signer index ${st.hdPathIndex} has not spent yet`
+      : "secured — waiting for the signer's first transaction";
+  } else text = "";
+  if (_lockShadow.timer !== text) { _lockShadow.timer = text; tm.textContent = text; }
+}
+async function lockStatusRoom() {
+  return new Promise((resolve) => {
+    chrome.runtime.sendMessage({ kind: "lockStatus" }, (res) => {
+      if (chrome.runtime.lastError) return resolve({ error: { message: chrome.runtime.lastError.message } });
+      resolve(res || {});
+    });
+  });
+}
+// THE LOCK STATUS AS A CHAIN READ (same shape as fieldRows: one cheap call
+// each, inside the page's own poll — no worker room, no block scan). The
+// chain's word is the CURRENT SIGNER'S ACCOUNT NONCE: 0 = has never sent
+// (Secured), >=1 = has sent (Unlocked). The timer's anchor is the signer's
+// FIRST tx (its nonce-0 tx): found by ONE bounded scan back from the head
+// when the nonce is > 0, and cached so the poll does not re-scan.
+async function readLockStatus() {
+  try {
+    const myWallet = await getCurrentWallet();
+    if (!myWallet) return { error: { message: "no wallet" } };
+    const p = await makeRpcProvider();
+    const iface = new ethers.Interface(["function signer() view returns (address)"]);
+    const rawSigner = await p.call({ to: myWallet, data: iface.encodeFunctionData("signer", []) });
+    const signer = ethers.getAddress("0x" + rawSigner.slice(26));
+    const nonce = await p.getTransactionCount(signer, "latest");
+    let unlockedAt = _lockShadow.unlockedAt ?? null;
+    let unlockedBlock = _lockShadow.unlockedBlock ?? null;
+    if (nonce > 0 && (unlockedAt == null || _lockShadow.unlockedSigner !== signer)) {
+      // the signer's first tx: scan back from the head, stop at the first
+      // block that carries a tx FROM this signer. NOTE: ethers' getBlock(bn,
+      // true) still yields tx HASHES (strings) — full tx objects (with
+      // `.from`) need the raw eth_getBlockByNumber(..., true) via p.send.
+      const head = await p.getBlockNumber();
+      const signerLc = signer.toLowerCase();
+      for (let bn = head; bn >= Math.max(0, head - 500); bn--) {
+        try {
+          const blk = await p.send("eth_getBlockByNumber", ["0x" + bn.toString(16), true]);
+          if (!blk || !blk.transactions) continue;
+          const tx = blk.transactions.find((t) =>
+            (typeof t === "string" ? "" : (t.from || "").toLowerCase()) === signerLc);
+          if (tx) { unlockedBlock = bn; unlockedAt = blk.timestamp ? Number(blk.timestamp) * 1000 : null; break; }
+        } catch { /* keep scanning */ }
+      }
+    }
+    _lockShadow.unlockedSigner = signer;
+    _lockShadow.unlockedBlock = unlockedBlock;
+    return { wallet: myWallet, signer, unlocked: nonce > 0, unlockedAt, unlockedBlock };
+  } catch (e) {
+    return { error: { message: e?.message || String(e) } };
+  }
+}
+async function refreshLockStatus() {
+  const st = await readLockStatus();
+  paintLockStatus(st);
+}
+// The timer ticks off the shadow anchor without a worker round-trip.
+function tickLockTimer() {
+  const tm = $("lockTimer");
+  if (!tm || _lockShadow.state !== "UNLOCKED" || !_lockShadow.unlockedAt) return;
+  const text = `unlocked ${fmtDuration(Date.now() - _lockShadow.unlockedAt)} ago`;
+  if (_lockShadow.timer !== text) { _lockShadow.timer = text; tm.textContent = text; }
+}
+
 async function balanceData(lane) {
   ensureBalanceScaffold(lane);
   // The address of record is the DEPLOYED wallet$1
@@ -1484,6 +1677,7 @@ async function balanceData(lane) {
       const stipendRaw = await provider.call({ to: myWallet, data: ethers.id("stipend()").slice(0, 10) });
       const need = BigInt(stipendRaw) + 500000n * 1000000000n;
       if (BigInt(balWei) < need) addLowEtherWarning();
+      else removeLowEtherWarning(); // funded again — the warning must go
     } catch (e) {
       obslog("popup", "underfundCheck", String(e?.message || e));
     }
@@ -1504,6 +1698,10 @@ function addLowEtherWarning() {
   warn.innerHTML = `<span>\u26A0 Your wallet is low on ether</span>
     <div style="grid-column:1/-1;margin-top:4px;">Fund it now to avoid needing to rehabilitate your wallet.</div>`;
   $("tokens").before(warn);
+}
+
+function removeLowEtherWarning() {
+  document.getElementById("lowEthWarn")?.remove();
 }
 
 // The assembled balance surface, owned by ONE function (live-fire find,
@@ -1580,8 +1778,41 @@ export async function enterBalanceMode(hooksOrSend, onConnectLedger, onDisconnec
   enterBalanceMode._timerStop?.();
   enterBalanceMode._timerStop = pagePoll("eth", async () => {
     await balanceData(lane);
+    await refreshLockStatus();
     return false; // refresh forever while the screen lives
   }, { ms: 6000 });
+  // THE LOCK TIMER ticks each second off the shadow anchor (no worker round-trip).
+  enterBalanceMode._tickStop?.();
+  clearInterval(enterBalanceMode._tickId);
+  enterBalanceMode._tickId = setInterval(tickLockTimer, 1000);
+  enterBalanceMode._tickStop = () => clearInterval(enterBalanceMode._tickId);
+  // THE LOCK BUTTON: hands the wallet to the next key in its committed list
+  // (worker room → confirm window → lockPending). Wired here so it exists on
+  // every entry to the balance surface.
+  const lockBtn = $("lockBtn");
+  if (lockBtn) {
+    lockBtn.onclick = async () => {
+      lockBtn.disabled = true;
+      lockBtn.textContent = "Opening…";
+      try {
+        const r = await new Promise((resolve) => {
+          chrome.runtime.sendMessage({ method: "lockRequest" }, (res) => {
+            if (chrome.runtime.lastError) return resolve({ error: { message: chrome.runtime.lastError.message } });
+            resolve(res || {});
+          });
+        });
+        if (r?.error) throw new Error(r.error.message || String(r.error));
+        obslog("setup", "lockRequested", { hash: r?.result ?? null });
+        await refreshLockStatus();
+      } catch (e) {
+        obslog("setup", "lockRequestFailed", String(e?.message || e));
+      } finally {
+        lockBtn.disabled = false;
+        lockBtn.textContent = "Lock";
+      }
+    };
+  }
+  await refreshLockStatus();
 }
 
 // Bare balance for non-toolbar surfaces (the confirm window opened with

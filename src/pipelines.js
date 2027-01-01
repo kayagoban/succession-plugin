@@ -6,10 +6,11 @@
 import { ethers } from "ethers";
 import {
   underfundCheck, estimateGasLimit, ceilingCheck, CEILING_REFUSAL,
+  walletProofAt, walletEntryAddress,
 } from "succession-library-js";
 import { makeProvider, fmtEth } from "./util.js";
 import { IFACE, REGISTRY_IFACE } from "./abi.js";
-import { readKingdom } from "./chain.js";
+import { readKingdom, signerPath } from "./chain.js";
 
 export async function deployWalletPending(opts, cfg, log, DEVICE) {
   const provider = makeProvider(cfg);
@@ -31,7 +32,9 @@ export async function deployWalletPending(opts, cfg, log, DEVICE) {
     opts.registryKey ?? funder,
     opts.firstSigner,
     BigInt(opts.stipend ?? opts.stipendWei ?? 0n),
-    Number(opts.hdPathIndex ?? opts.deploySeat ?? 0),
+    opts.transactionRoot ?? ethers.ZeroHash,
+    Number(opts.hdPathIndex ?? 0),
+    Number(opts.blockOrigin ?? opts.deploySeat ?? 0),
     Number(opts.scheduleOrigin ?? 0),
     Number(opts.validityWindow ?? 0),
     BigInt(opts.schedule?.width ?? opts.scheduleWidth ?? 0),
@@ -96,11 +99,12 @@ export async function waitForReceipt(provider, hash, { log = () => {}, tries = 6
 export async function scrapePending(to, cfg, log, DEVICE) {
   const provider = makeProvider(cfg);
   log("reading kingdom from chain…");
-  const { crown, hdPathIndex: index } = await readKingdom(provider, cfg.WALLET);
+  const { crown, hdPathIndex: index, blockOrigin } = await readKingdom(provider, cfg.WALLET);
   log(`crown: ${crown} (index ${index})`);
 
   log("consulting device…");
-  const king = { path: `${cfg.FAMILY}${index}`, address: await DEVICE.getAddress(`${cfg.FAMILY}${index}`) };
+  const kingPath = signerPath(blockOrigin, index);
+  const king = { path: kingPath, address: await DEVICE.getAddress(kingPath) };
   if (king.address.toLowerCase() !== crown.toLowerCase())
     throw new Error(`Crown mismatch: chain says ${crown}, device derives ${king.address}`);
   log("crown verified on device ✓");
@@ -118,9 +122,64 @@ export async function scrapePending(to, cfg, log, DEVICE) {
 
   log("THE LEDGER IS NOW ASKING — review and approve on the device screen");
   const rawHexNoPrefix = tx.unsignedSerialized.replace(/^0x/, "");
-  const sig = await DEVICE.signTransaction(`${cfg.FAMILY}${index}`, rawHexNoPrefix);
+  const sig = await DEVICE.signTransaction(kingPath, rawHexNoPrefix);
   log("device signed ✓");
 
+  const signedTx = ethers.Transaction.from({
+    nonce, to: cfg.WALLET, value: 0n, data, type: 2, chainId: cfg.CHAIN_ID,
+    gasLimit,
+    maxFeePerGas: fee.maxFeePerGas ?? ethers.parseUnits("30", "gwei"),
+    maxPriorityFeePerGas: fee.maxPriorityFeePerGas ?? ethers.parseUnits("0.1", "gwei"),
+    signature: { r: "0x" + sig.r, s: "0x" + sig.s, v: typeof sig.v === "number" ? sig.v : parseInt(sig.v, 10) },
+  });
+  log("broadcasting…");
+  const hash = await provider.send("eth_sendRawTransaction", [signedTx.serialized]);
+  log("SUBMITTED: " + hash);
+  return hash;
+}
+
+// THE LOCK (the lock-wallet design's rotation): hand the wallet to the NEXT
+// key in the committed list. The successor is position hdPathIndex+1 of the
+// family (derived from the stored stemXpub — never stored as an address),
+// and the proof is built against the on-chain transactionRoot using the
+// walletTree's stored partRoots. The current signer signs lock(nextSigner, proof).
+export async function lockPending(cfg, log, DEVICE) {
+  const provider = makeProvider(cfg);
+  log("reading kingdom from chain…");
+  const { crown, hdPathIndex: index, blockOrigin } = await readKingdom(provider, cfg.WALLET);
+  log(`crown: ${crown} (index ${index})`);
+  const kingPath = signerPath(blockOrigin, index);
+  const kingAddr = await DEVICE.getAddress(kingPath);
+  if (kingAddr.toLowerCase() !== crown.toLowerCase())
+    throw new Error(`Crown mismatch: chain says ${crown}, device derives ${kingAddr}`);
+  log("crown verified on device ✓");
+
+  const walletTree = (await chrome?.storage?.session.get(["walletTree"]))?.walletTree
+    ?? (await chrome?.storage?.local.get(["walletTree"]))?.walletTree;
+  if (!walletTree) throw new Error("walletTree missing — cannot build a lock proof");
+  const next = index + 1;
+  if (next >= walletTree.width) throw new Error("the committed list is exhausted — no successor");
+  const stemXpub = walletTree.stemXpub;
+  const nextSigner = walletEntryAddress(stemXpub, next);
+  const proof = walletProofAt({
+    stemXpub, width: walletTree.width, leafIndex: next,
+    partLeaves: walletTree.partSize, partRoots: walletTree.partRoots,
+    root: walletTree.transactionRoot,
+  });
+  log(`lock → nextSigner ${nextSigner} (index ${next})`);
+  const data = IFACE.encodeFunctionData("lock", [nextSigner, proof.siblings]);
+  const fee = await provider.getFeeData();
+  const nonce = await provider.getTransactionCount(kingAddr);
+  const gasLimit = await estimateGasLimit(provider, { from: kingAddr, to: cfg.WALLET, value: 0n, data }, log);
+  const tx = ethers.Transaction.from({
+    type: 2, chainId: cfg.CHAIN_ID, nonce, to: cfg.WALLET, value: 0n, data,
+    gasLimit,
+    maxFeePerGas: fee.maxFeePerGas ?? ethers.parseUnits("30", "gwei"),
+    maxPriorityFeePerGas: fee.maxPriorityFeePerGas ?? ethers.parseUnits("0.1", "gwei"),
+  });
+  log("THE LEDGER IS NOW ASKING — review and approve on the device screen");
+  const sig = await DEVICE.signTransaction(kingPath, tx.unsignedSerialized.replace(/^0x/, ""));
+  log("device signed ✓");
   const signedTx = ethers.Transaction.from({
     nonce, to: cfg.WALLET, value: 0n, data, type: 2, chainId: cfg.CHAIN_ID,
     gasLimit,
@@ -152,17 +211,18 @@ export async function signMessagePending(pc, cfg, log, DEVICE) {
     log(`ceiling ok: height ${verdict.height} <= ${verdict.current} + ${verdict.maxAhead}`);
   }
   log("reading kingdom from chain…");
-  const { crown, hdPathIndex: index } = await readKingdom(provider, cfg.WALLET);
+  const { crown, hdPathIndex: index, blockOrigin } = await readKingdom(provider, cfg.WALLET);
   log(`crown: ${crown} (index ${index})`);
 
   log("consulting device…");
-  const kingAddr = await DEVICE.getAddress(`${cfg.FAMILY}${index}`);
+  const kingPath = signerPath(blockOrigin, index);
+  const kingAddr = await DEVICE.getAddress(kingPath);
   if (kingAddr.toLowerCase() !== crown.toLowerCase())
     throw new Error(`Crown mismatch: chain says ${crown}, device derives ${kingAddr}`);
   log("crown verified on device ✓");
 
   log("THE LEDGER IS NOW ASKING — review the message and approve on the device screen");
-  const sig = await DEVICE.signPersonalMessage(`${cfg.FAMILY}${index}`, pc.messageHex);
+  const sig = await DEVICE.signPersonalMessage(kingPath, pc.messageHex);
   log("device signed ✓");
 
   // EIP-191 personal-message signature: 65 bytes r(32) s(32) v(1). The
@@ -186,18 +246,16 @@ export async function signPending(pc, cfg, log, finish, DEVICE) {
 
   // Stage 1 — who rules? Chain read + device cross-check (the current signer
   // must derive from THIS device, or something is deeply wrong).
-  const { crown, hdPathIndex: index } = await readAndVerifyKingdom(provider, cfg, log, DEVICE);
+  const { crown, hdPathIndex: index, blockOrigin } = await readAndVerifyKingdom(provider, cfg, log, DEVICE);
   const kingAddr = crown;
 
-  // Stage 2 — who succeeds? The heir is device-derived, never stored (derive, never store).
-  const heirAddr = await deriveHeir(DEVICE, cfg, index, log, provider);
-
-  // Stage 3 — what do we sign? transact calldata + fee/nonce + gas estimate.
-  const draft = await draftCrownTx(provider, cfg, pc, kingAddr, heirAddr, log);
+  // Stage 2 — what do we sign? transact calldata (the lock-wallet design: no
+  // heir argument, no proof — a plain spend) + fee/nonce + gas estimate.
+  const draft = await draftCrownTx(provider, cfg, pc, kingAddr, log);
 
   // Stage 4 — the human moment. The device signs the unsigned envelope;
   // the screen is the review surface.
-  const sig = await deviceSign(DEVICE, cfg, index, draft.tx, log);
+  const sig = await deviceSign(DEVICE, cfg, index, draft.tx, log, blockOrigin);
 
   // Stage 5 — stitch the signature into the envelope and broadcast.
   return await broadcastSignedTx(provider, draft, sig, log);
@@ -213,34 +271,25 @@ export async function signPending(pc, cfg, log, finish, DEVICE) {
 // silicon-gated: chain cross-check, device derive, the human screen).
 export async function readAndVerifyKingdom(provider, cfg, log, DEVICE) {
   log("reading kingdom from chain…");
-  const { crown, hdPathIndex: index } = await readKingdom(provider, cfg.WALLET);
+  const { crown, hdPathIndex: index, blockOrigin } = await readKingdom(provider, cfg.WALLET);
   log(`crown: ${crown} (index ${index})`);
 
   log("consulting device…");
-  const kingAddr = await DEVICE.getAddress(`${cfg.FAMILY}${index}`);
+  const kingPath = signerPath(blockOrigin, index);
+  const kingAddr = await DEVICE.getAddress(kingPath);
   if (kingAddr.toLowerCase() !== crown.toLowerCase())
     throw new Error(`Crown mismatch: chain says ${crown}, device derives ${kingAddr}`);
   log("crown verified on device ✓");
-  return { crown, hdPathIndex: index };
+  return { crown, hdPathIndex: index, blockOrigin };
 }
 
-// Stage 2: derive the heir (successor signer) from the device — the seat at
-// the NEXT block's height (the block clock names the seat; index+1 would be a
-// reuse of the old ordinal arithmetic, not a fresh seat). Derived at runtime,
-// never stored.
-export async function deriveHeir(DEVICE, cfg, index, log, provider) {
-  const nextBlock = (await provider.getBlockNumber()) + 1;
-  const heirAddr = await DEVICE.getAddress(`${cfg.FAMILY}${nextBlock}`);
-  log(`heir: ${heirAddr} (seat ${nextBlock})`);
-  return heirAddr;
-}
-
-// Stage 3: assemble the unsigned transaction — transact(to, value, data,
-// heir) calldata, current fee data with gwei fallbacks, the signer's nonce,
-// and the ESTIMATED gas limit (never hand-rolled; see estimateGasLimit).
-export async function draftCrownTx(provider, cfg, pc, kingAddr, heirAddr, log) {
+// Stage 2: assemble the unsigned transaction — transact(to, value, data)
+// calldata (the lock-wallet design: a plain spend, no heir argument), current
+// fee data with gwei fallbacks, the signer's nonce, and the ESTIMATED gas
+// limit (never hand-rolled; see estimateGasLimit).
+export async function draftCrownTx(provider, cfg, pc, kingAddr, log) {
   const data = IFACE.encodeFunctionData("transact",
-    [pc.to, BigInt(pc.value || "0"), pc.data || "0x", heirAddr]);
+    [pc.to, BigInt(pc.value || "0"), pc.data || "0x"]);
   const fee = await provider.getFeeData();
   const nonce = await provider.getTransactionCount(kingAddr);
   const gasLimit = await estimateGasLimit(provider, { from: kingAddr, to: cfg.WALLET, value: 0n, data }, log);
@@ -255,10 +304,10 @@ export async function draftCrownTx(provider, cfg, pc, kingAddr, heirAddr, log) {
 
 // Stage 4: hand the unsigned envelope to the device and get the signature.
 // The raw hex must be prefix-stripped for the hardware signer.
-export async function deviceSign(DEVICE, cfg, index, tx, log) {
+export async function deviceSign(DEVICE, cfg, index, tx, log, blockOrigin) {
   log("THE LEDGER IS NOW ASKING — review and approve on the device screen");
   const rawHexNoPrefix = tx.unsignedSerialized.replace(/^0x/, "");
-  const sig = await DEVICE.signTransaction(`${cfg.FAMILY}${index}`, rawHexNoPrefix);
+  const sig = await DEVICE.signTransaction(signerPath(blockOrigin, index), rawHexNoPrefix);
   log("device signed ✓");
   return sig;
 }
